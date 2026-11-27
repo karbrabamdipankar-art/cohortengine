@@ -1,5 +1,5 @@
 // Roles, modules and statuses come from the shared core (single source of truth).
-import { CE_ROLES, CE_MODULES, CE_ROLE_DEFAULTS, CE_WEEKDAYS } from './core.gen.js?v=0.5.0';
+import { CE_ROLES, CE_MODULES, CE_ROLE_DEFAULTS, CE_WEEKDAYS } from './core.gen.js?v=0.6.0';
 
 export const ROLES = CE_ROLES;
 export const MODULES = CE_MODULES;
@@ -19,7 +19,6 @@ export const MODULE_INFO = {
   messaging: 'WhatsApp click-to-send, templates, batch announcements; WhatsApp API later.',
   feedback: 'Mid- and end-of-course feedback forms with summaries per batch and trainer.',
   placements: 'Job Affinity Test results import, placement support, employers and follow-ups.',
-  finance: 'Flexible billing: bills in any portions, payments with deductions, reconciliation to the sanctioned amount.',
   fees: 'Fee plans, receipts and dues for paid courses.',
   stipends: 'Stipend rules, monthly calculation from attendance and payout tracking.',
   expenses: 'Expenses per batch/centre and cost per student.',

@@ -135,6 +135,12 @@ export function renderReport(d, opts = {}) {
     ['Recommendations', nl(d.notes.recommendations)]
   ])));
 
+  /* Billing reference */
+  if ((d.billing || []).length) {
+    sections.push(sec('Billing reference', table(['Bill no.', 'Bill date', 'Particulars', 'Amount', 'Submitted'],
+      d.billing.map((x) => `<tr><td>${esc(x.bill_no)}</td><td>${dt(x.bill_date)}</td><td>${esc(x.description)}</td><td>₹${Number(x.amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td><td>${x.submitted_on ? dt(x.submitted_on) : ''}</td></tr>`))));
+  }
+
   /* Declaration */
   sections.push(sec('Declaration & sign-off', `<p>We certify that the information in this report is true and correct, that the training was conducted as described, and that the attendance records, photographs and acknowledgements were captured at the time through CohortEngine.</p>
     <table class="sign"><tr>

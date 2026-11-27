@@ -21,7 +21,7 @@ export async function call(action, payload = {}) {
   let res;
   try {
     if (DEMO) {
-      mock = mock || (await import('./mock.js?v=0.5.0'));
+      mock = mock || (await import('./mock.js?v=0.6.0'));
       res = await mock.handle(JSON.parse(JSON.stringify(req)));
     } else {
       // text/plain body = "simple" request, so no CORS preflight against Apps Script.
@@ -88,5 +88,16 @@ export const api = {
   reportNotes: (payload) => call('report.notes', payload),
   reportFile: (payload) => call('report.file', payload),
   reportSubmitted: (payload) => call('report.submitted', payload),
-  reportDownload: (report_id) => call('report.download', { report_id })
+  reportDownload: (report_id) => call('report.download', { report_id }),
+  finOverview: (project_id) => call('finance.overview', { project_id }),
+  finSanction: (payload) => call('finance.sanction', payload),
+  finBudget: (project_id, lines) => call('finance.budget', { project_id, lines }),
+  finRule: (payload) => call('finance.rule', payload),
+  finBillSave: (bill, override_reason) => call('finance.bill.save', { bill, override_reason }),
+  finBillSubmit: (payload) => call('finance.bill.submit', payload),
+  finBillAction: (payload) => call('finance.bill.action', payload),
+  finBillDownload: (bill_id) => call('finance.bill.download', { bill_id }),
+  finPayment: (payment, allocations) => call('finance.payment', { payment, allocations }),
+  finAllocate: (payment_id, allocations) => call('finance.allocate', { payment_id, allocations }),
+  finAdjust: (payload) => call('finance.adjust', payload)
 };

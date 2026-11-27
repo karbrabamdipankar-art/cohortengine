@@ -260,6 +260,61 @@ const fm = call(M, 'report.file', { batch_id: bm.id, html: HTML });
 ok(fm.ok && fm.data.report.exceptions === '' && fm.data.report.report_no === 'FR-JRP-2026-SHL-03-v1', 'complete report filed by manager without exceptions');
 ok(md.summary.completed === 1 && md.summary.avg_attendance === 100 && md.summary.units_covered === 1, 'summary of complete batch');
 
+// ---------- 1e: project finance ----------
+const ACC = (() => { call(A, 'entity.save', { entity: 'users', record: { name: 'Acc', email: 'acc@x.com', role: 'accounts' } }); return login('acc@x.com'); })();
+const pid = prj.id;
+ok(call(M, 'finance.sanction', { project_id: pid, amount: 100 }).error.code === 'forbidden', 'centre manager cannot change finance');
+ok(call(TA, 'finance.overview', { project_id: pid }).error.code === 'forbidden', 'trainer has no finance access');
+let fo = call(ACC, 'finance.sanction', { project_id: pid, amount: '17,90,400', sanction_ref: 'DECT/2026/1', sanction_date: '2026-11-25' }).data;
+ok(fo.totals.sanctioned === 1790400 && fo.sanctions.length === 1, 'sanction set (commas accepted)');
+ok(/reason/.test(call(ACC, 'finance.sanction', { project_id: pid, amount: 1800000 }).error.message), 'changing sanction needs a reason');
+fo = call(ACC, 'finance.budget', { project_id: pid, lines: [{ name: 'Students', basis: 'per_student', rate: 1100, qty: 960 }, { name: 'Service charge', basis: 'per_batch', rate: 3300, qty: 48 }] }).data;
+ok(fo.budget.length === 2 && fo.budget[0].amount === 1056000, 'budget lines with computed amounts');
+fo = call(ACC, 'finance.rule', { project_id: pid, name: 'One bill per batch after Final Report', unit: 'batch', amount: 37300, trigger: 'final_report' }).data;
+ok(fo.rule.amount === 37300 && fo.batches.find((x) => x.batch_id === bm.id).status === 'Ready to bill', 'rule set; batch with filed report is ready to bill');
+ok(fo.warnings.some((w) => /not billed yet/.test(w.text)), 'warning: report filed but not billed');
+// Bill the complete batch
+fo = call(ACC, 'finance.bill.save', { bill: { project_id: pid, bill_date: '2026-12-22', type: 'batch', lines: [{ batch_id: bm.id, description: 'Training charges JRP-2026-SHL-03', qty: 1, rate: 37300 }] } }).data;
+const bill1 = fo.bills.find((x) => x.bill.id === fo.saved_bill_id);
+ok(bill1.bill.bill_no === 'BEG-BILL/2026-27/001' && bill1.status === 'draft' && bill1.bill.net === 37300, 'draft bill numbered by financial year');
+ok(fo.totals.billed === 0, 'drafts do not count as billed');
+const over = call(ACC, 'finance.bill.save', { bill: { project_id: pid, bill_date: '2026-12-22', type: 'batch', lines: [{ batch_id: bm.id, description: 'Extra', qty: 1, rate: 100 }] } });
+ok(over.ok, 'second draft for same batch allowed while first is only a draft');
+call(ACC, 'finance.bill.action', { bill_id: over.data.saved_bill_id, action: 'delete' });
+fo = call(ACC, 'finance.bill.submit', { bill_id: bill1.bill.id, submitted_on: '2026-12-22', submitted_to: 'DECT', html: '<html>' + 'x'.repeat(400) + '</html>' }).data;
+ok(fo.totals.billed === 37300 && fo.totals.outstanding === 37300 && fo.totals.unbilled === 1753100, 'submitted bill counts: outstanding & unbilled');
+ok(P.drive.files[P.tables.Bills.find((b) => b.id === bill1.bill.id).file_id].path === 'Projects/JRP-2026/Bills', 'bill PDF stored');
+ok(/Only draft/.test(call(ACC, 'finance.bill.save', { bill: { id: bill1.bill.id, project_id: pid, bill_date: '2026-12-22', type: 'batch', lines: [{ description: 'x', rate: 1 }] } }).error.message), 'submitted bill is locked');
+const ol = call(ACC, 'finance.bill.save', { bill: { project_id: pid, bill_date: '2026-12-23', type: 'batch', lines: [{ batch_id: bm.id, description: 'More', qty: 1, rate: 5000 }] } });
+ok(ol.error.code === 'over_limit' && /above its/.test(ol.error.message), 'over a batch share needs override');
+const ol2 = call(ACC, 'finance.bill.save', { bill: { project_id: pid, bill_date: '2026-12-23', type: 'batch', lines: [{ batch_id: bm.id, description: 'More', qty: 1, rate: 5000 }] }, override_reason: 'Department asked for extra materials' }).data;
+ok(ol2.bills.find((x) => x.bill.id === ol2.saved_bill_id).bill.override_reason === 'Department asked for extra materials', 'override reason stored');
+call(ACC, 'finance.bill.action', { bill_id: ol2.saved_bill_id, action: 'delete' });
+// Partial payment with TDS, then the rest
+ok(/only has ₹37300 due/.test(call(ACC, 'finance.payment', { payment: { project_id: pid, received_on: '2027-01-10', gross: 40000 }, allocations: [{ bill_id: bill1.bill.id, amount: 40000 }] }).error.message), 'cannot allocate above bill balance');
+fo = call(ACC, 'finance.payment', { payment: { project_id: pid, received_on: '2027-01-10', mode: 'Bank transfer (NEFT/RTGS)', reference: 'UTR1', gross: 20000, tds: 400 }, allocations: [{ bill_id: bill1.bill.id, amount: 20000 }] }).data;
+ok(fo.bills.find((x) => x.bill.id === bill1.bill.id).status === 'part_paid' && fo.totals.outstanding === 17300 && fo.totals.deductions === 400 && fo.totals.received_net === 19600, 'partial payment with TDS');
+ok(fo.batches.find((x) => x.batch_id === bm.id).status === 'Part-paid', 'batch part-paid');
+fo = call(ACC, 'finance.payment', { payment: { project_id: pid, received_on: '2027-01-20', gross: 20000, tds: 346 }, allocations: [{ bill_id: bill1.bill.id, amount: 17300 }] }).data;
+ok(fo.bills.find((x) => x.bill.id === bill1.bill.id).status === 'paid' && fo.totals.outstanding === 0 && fo.totals.unallocated === 2700, 'bill paid; extra money shown as unallocated');
+ok(fo.warnings.some((w) => /not yet matched/.test(w.text)), 'unallocated warning');
+ok(fo.batches.find((x) => x.batch_id === bm.id).status === 'Paid', 'batch paid');
+// Advance bill + credit note + reject/revise
+fo = call(ACC, 'finance.bill.save', { bill: { project_id: pid, bill_date: '2026-12-01', type: 'advance', lines: [{ description: 'Advance 40%', rate: 716160 }] } }).data;
+const adv = fo.saved_bill_id;
+fo = call(ACC, 'finance.bill.submit', { bill_id: adv, submitted_on: '2026-12-01' }).data;
+ok(fo.totals.billed === 753460, 'advance billed');
+fo = call(ACC, 'finance.bill.action', { bill_id: adv, action: 'reject', reason: 'Department pays per batch only' }).data;
+ok(fo.bills.find((x) => x.bill.id === adv).status === 'rejected' && fo.totals.billed === 37300, 'rejected bill drops out of billed');
+const rev = call(ACC, 'finance.bill.action', { bill_id: adv, action: 'revise', reason: 'Re-issue' }).data;
+ok(rev.bills.find((x) => x.bill.id === rev.saved_bill_id).bill.revises_bill_id === adv, 'revision linked to original');
+call(ACC, 'finance.allocate', { payment_id: P.tables.Payments[1].id, allocations: [] });
+const ln = fo.ledger;
+ok(ln.length >= 3 && ln[ln.length - 1].balance === fo.totals.billed - fo.totals.received_gross + 0, 'ledger running balance ends at billed − received');
+ok(call(ACC, 'finance.adjust', { project_id: pid, bill_id: bill1.bill.id, type: 'credit_note', amount: 100, reason: 'x' }).error.code === 'validation', 'credit note cannot exceed bill balance (paid bill)');
+const repWithBill = call(A, 'report.data', { batch_id: bm.id }).data;
+ok(repWithBill.billing.length === 1 && repWithBill.billing[0].bill_no === 'BEG-BILL/2026-27/001', 'Final Report sees the bill reference');
+
 // Regression: Phase 0 rules still hold
 ok(/own account/.test(call(A, 'entity.setActive', { entity: 'users', id: meta.me.id, active: false }).error.message), 'cannot deactivate self');
 ok(call(V, 'entity.list', { entity: 'users' }).error.code === 'forbidden', 'viewer cannot list users');

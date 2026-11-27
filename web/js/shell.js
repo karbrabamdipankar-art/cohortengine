@@ -1,13 +1,13 @@
 // App shell: sidebar (labels → icon rail → drawer), top bar, profile menu.
-import { h, clear, avatar } from './ui.js?v=0.5.0';
-import { icon } from './icons.js?v=0.5.0';
-import { state, can, me, roleLabel } from './state.js?v=0.5.0';
-import { DEMO } from './api.js?v=0.5.0';
+import { h, clear, avatar } from './ui.js?v=0.6.0';
+import { icon } from './icons.js?v=0.6.0';
+import { state, can, me, roleLabel } from './state.js?v=0.6.0';
+import { DEMO } from './api.js?v=0.6.0';
 
 /** Modules that have a real page in this build. Everything else shows "coming soon". */
 export const BUILT = {
   dashboard: '#/dashboard', students: '#/students', courses: '#/courses', batches: '#/batches', trainers: '#/trainers',
-  attendance: '#/attendance', daily_reports: '#/attendance', inventory: '#/inventory',
+  attendance: '#/attendance', daily_reports: '#/attendance', inventory: '#/inventory', finance: '#/finance',
   projects: '#/projects', centres: '#/centres', users: '#/users', settings: '#/settings', audit: '#/audit'
 };
 

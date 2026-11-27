@@ -1,5 +1,5 @@
 // Signature pad in a modal. Resolves with a small PNG data URL, or null if cancelled.
-import { h } from './ui.js?v=0.5.0';
+import { h } from './ui.js?v=0.6.0';
 
 export function signatureDialog({ title = 'Signature', text = '' } = {}) {
   return new Promise((resolve) => {

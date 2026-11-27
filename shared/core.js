@@ -17,7 +17,7 @@
  *   P.lock(fn) → fn()
  * Keep this file free of `?.` / `??` (older Apps Script parsers) and of platform globals.
  */
-var CE_VERSION = '0.5.0';
+var CE_VERSION = '0.6.0';
 
 /* ====================================================================== */
 /* Schema                                                                 */
@@ -69,6 +69,16 @@ var CE_SCHEMA = {
     'complaints_summary', 'venue_address', 'ee_officer', 'support_staff']),
   Reports: ce_withCommon(['id', 'batch_id', 'report_no', 'version', 'status', 'generated_at', 'generated_by', 'file_id',
     'exceptions', 'submitted_on', 'submitted_to', 'notes']),
+  Sanctions: ce_withCommon(['id', 'project_id', 'version', 'amount', 'sanction_ref', 'sanction_date', 'reason']),
+  BudgetLines: ce_withCommon(['id', 'project_id', 'name', 'basis', 'rate', 'qty', 'amount', 'sort_order']),
+  BillingRules: ce_withCommon(['id', 'project_id', 'name', 'unit', 'amount', 'trigger', 'note', 'active']),
+  Bills: ce_withCommon(['id', 'project_id', 'bill_no', 'bill_date', 'type', 'status', 'gross', 'advance_adjusted', 'net',
+    'period_from', 'period_to', 'submitted_on', 'submitted_to', 'ack_ref', 'revises_bill_id', 'file_id', 'notes', 'override_reason']),
+  BillLines: ce_withCommon(['id', 'bill_id', 'batch_id', 'budget_line_id', 'description', 'qty', 'rate', 'amount']),
+  Payments: ce_withCommon(['id', 'project_id', 'received_on', 'mode', 'reference', 'gross', 'tds', 'gst_withheld',
+    'other_deductions', 'deduction_notes', 'net', 'notes']),
+  Allocations: ce_withCommon(['id', 'payment_id', 'bill_id', 'amount']),
+  FinAdjustments: ce_withCommon(['id', 'project_id', 'bill_id', 'type', 'amount', 'date', 'reason']),
   AuditLog: ['id', 'at', 'user_email', 'action', 'entity', 'record_id', 'summary', 'changes']
 };
 
@@ -182,7 +192,8 @@ var CE_ENTITIES = {
 };
 
 var CE_EDITABLE_SETTINGS = ['org_name', 'org_tagline', 'org_address', 'org_phone', 'org_email', 'org_website',
-  'org_pan', 'org_gstin', 'signatory_name', 'signatory_designation', 'attendance_min_pct', 'photos_min_per_day', 'session_hours'];
+  'org_pan', 'org_gstin', 'signatory_name', 'signatory_designation', 'attendance_min_pct', 'photos_min_per_day', 'session_hours',
+  'bill_prefix', 'bank_details'];
 
 /* ====================================================================== */
 /* Helpers                                                                */
@@ -1540,6 +1551,11 @@ function ce_reportData(P, user, p) {
     reports: ce_live(P.store.all('Reports')).filter(function (r) { return String(r.batch_id) === String(b.id); })
       .sort(function (a, c) { return Number(c.version) - Number(a.version); }).map(ce_clean)
   };
+  // Bills that include this batch (for the report's billing reference).
+  var activeBills = {};
+  ce_live(P.store.all('Bills')).forEach(function (x) { if (CE_ACTIVE_BILL.indexOf(x.status) !== -1) activeBills[x.id] = x; });
+  data.billing = ce_live(P.store.all('BillLines')).filter(function (l) { return String(l.batch_id) === String(b.id) && activeBills[l.bill_id]; })
+    .map(function (l) { var x = activeBills[l.bill_id]; return { bill_no: x.bill_no, bill_date: x.bill_date, description: l.description, amount: l.amount, submitted_on: x.submitted_on }; });
   data.summary = ce_reportSummary(data);
   data.checks = ce_reportChecks(data);
   data.can_file = ce_can(P, user, 'reports', 'export');
@@ -1694,6 +1710,420 @@ function ce_reportDownload(P, user, p) {
   if (user.role === 'viewer' && !ce_true(user.can_download_reports)) throw ce_err('forbidden', 'Your account cannot download reports.');
   if (!r.file_id) throw ce_err('not_found', 'No PDF stored for this report (demo mode).');
   return { name: r.report_no + '.pdf', mime: 'application/pdf', data: P.drive.readFile(r.file_id) };
+}
+
+/* ====================================================================== */
+/* 1e: Project finance — flexible billing, payments, reconciliation       */
+/* ====================================================================== */
+// Money is handled in whole paise (integers) and returned in rupees with 2 decimals.
+function ce_paise(v) { var n = Number(String(v === undefined || v === null ? '' : v).replace(/[,₹\s]/g, '')); return isFinite(n) ? Math.round(n * 100) : 0; }
+function ce_rupees(p) { return Math.round(p) / 100; }
+var CE_BILL_TYPES = ['advance', 'batch', 'milestone', 'partial', 'final', 'other'];
+var CE_ACTIVE_BILL = ['submitted', 'part_paid', 'paid'];
+var CE_ADJ_TYPES = ['credit_note', 'write_off', 'correction'];
+var CE_PAY_MODES = ['Bank transfer (NEFT/RTGS)', 'Cheque', 'UPI', 'Cash', 'Other'];
+
+function ce_fy(date) { // Indian financial year label, e.g. 2026-27
+  var m = String(date || '').match(/^(\d{4})-(\d{2})/);
+  if (!m) return '';
+  var y = Number(m[1]), start = Number(m[2]) >= 4 ? y : y - 1;
+  return start + '-' + String(start + 1).slice(2);
+}
+
+function ce_finProject(P, user, projectId, op) {
+  ce_require(P, user, 'finance', op || 'view');
+  var p = ce_find(P, 'Projects', projectId);
+  if (!p || !ce_inScope(P, user, CE_ENTITIES.projects, p)) throw ce_err('not_found', 'Project not found.');
+  return p;
+}
+function ce_finEdit(P, user, projectId) {
+  if (!ce_canAny(P, user, 'finance', ['create', 'edit'])) throw ce_err('forbidden', 'You do not have permission to change project finance.');
+  return ce_finProject(P, user, projectId, 'view');
+}
+
+/** Full financial picture of a project, recomputed from the raw records every time. */
+function ce_finState(P, project) {
+  var pid = String(project.id);
+  var mine = function (tab) { return ce_live(P.store.all(tab)).filter(function (r) { return String(r.project_id) === pid; }); };
+  var bills = mine('Bills'), payments = mine('Payments'), adjustments = mine('FinAdjustments');
+  var billIds = bills.map(function (b) { return String(b.id); });
+  var lines = ce_live(P.store.all('BillLines')).filter(function (l) { return billIds.indexOf(String(l.bill_id)) !== -1; });
+  var payIds = payments.map(function (x) { return String(x.id); });
+  var allocs = ce_live(P.store.all('Allocations')).filter(function (a) { return payIds.indexOf(String(a.payment_id)) !== -1; });
+  var rules = mine('BillingRules');
+  var rule = rules.filter(function (r) { return ce_true(r.active); })[0] || null;
+
+  var billView = bills.map(function (b) {
+    var allocated = allocs.filter(function (a) { return String(a.bill_id) === String(b.id); }).reduce(function (s, a) { return s + ce_paise(a.amount); }, 0);
+    var credits = adjustments.filter(function (a) { return String(a.bill_id) === String(b.id) && (a.type === 'credit_note' || a.type === 'write_off'); }).reduce(function (s, a) { return s + ce_paise(a.amount); }, 0);
+    var net = ce_paise(b.net);
+    var balance = net - allocated - credits;
+    var status = b.status;
+    if (CE_ACTIVE_BILL.indexOf(status) !== -1) status = balance <= 0 ? 'paid' : allocated > 0 ? 'part_paid' : 'submitted';
+    var bl = lines.filter(function (l) { return String(l.bill_id) === String(b.id); }).map(ce_clean);
+    return { bill: ce_clean(b), status: status, lines: bl, allocated: allocated, credits: credits, balance: balance, net: net };
+  });
+  var active = billView.filter(function (x) { return CE_ACTIVE_BILL.indexOf(x.status) !== -1; });
+  var sum = function (arr, f) { return arr.reduce(function (s, x) { return s + f(x); }, 0); };
+  var adjOf = function (type) { return sum(adjustments.filter(function (a) { return a.type === type; }), function (a) { return ce_paise(a.amount); }); };
+
+  var sanctioned = ce_paise(project.sanctioned_amount);
+  var billed = sum(active, function (x) { return x.net; }) - adjOf('credit_note') + adjOf('correction');
+  var gross = sum(payments, function (x) { return ce_paise(x.gross); });
+  var deductions = sum(payments, function (x) { return ce_paise(x.tds) + ce_paise(x.gst_withheld) + ce_paise(x.other_deductions); });
+  var allocated = sum(allocs, function (a) { return ce_paise(a.amount); });
+  var writeOffs = adjOf('write_off');
+  var outstanding = billed - allocated - writeOffs;
+
+  // Per batch: what the current rule expects, what has been billed and received (received split by line share).
+  var rptByBatch = {};
+  ce_live(P.store.all('Reports')).forEach(function (r) { if (r.status === 'final') rptByBatch[r.batch_id] = r; });
+  var batches = ce_live(P.store.all('Batches')).filter(function (b) { return String(b.project_id) === pid && b.status !== 'Cancelled'; })
+    .sort(function (a, c) { return String(a.code).localeCompare(String(c.code)); }).map(function (b) {
+      var billedB = 0, receivedB = 0, billNos = [];
+      active.forEach(function (x) {
+        var gp = ce_paise(x.bill.gross) || 1;
+        x.lines.forEach(function (l) {
+          if (String(l.batch_id) !== String(b.id)) return;
+          var amt = ce_paise(l.amount);
+          billedB += amt;
+          receivedB += Math.round(x.allocated * amt / gp);
+          if (billNos.indexOf(x.bill.bill_no) === -1) billNos.push(x.bill.bill_no);
+        });
+      });
+      var drafts = billView.filter(function (x) { return x.status === 'draft' && x.lines.some(function (l) { return String(l.batch_id) === String(b.id); }); }).length;
+      var expected = rule && rule.unit === 'batch' ? ce_paise(rule.amount) : 0;
+      var report = rptByBatch[b.id] || null;
+      // Received is split across lines in proportion, so allow 1 paisa of rounding.
+      var status = billedB > 0 ? (receivedB >= billedB - 1 ? 'Paid' : receivedB > 0 ? 'Part-paid' : 'Billed')
+        : report ? (drafts ? 'Bill drafted' : 'Ready to bill') : ['Completed', 'Closed'].indexOf(b.status) !== -1 ? 'Report pending' : 'In training';
+      return {
+        batch_id: b.id, code: b.code, centre_id: b.centre_id, batch_status: b.status, report_no: report ? report.report_no : '',
+        expected: expected, billed: billedB, received: receivedB, bills: billNos, status: status
+      };
+    });
+
+  var today = ce_localToday(P);
+  var warnings = [];
+  if (sanctioned && billed > sanctioned) warnings.push({ level: 'error', text: 'Total billed (₹' + ce_rupees(billed) + ') is more than the sanctioned amount (₹' + ce_rupees(sanctioned) + ').' });
+  if (!sanctioned) warnings.push({ level: 'warn', text: 'No sanctioned amount set for this project yet.' });
+  batches.forEach(function (x) {
+    if (x.expected && x.billed > x.expected) warnings.push({ level: 'error', text: x.code + ' is billed ₹' + ce_rupees(x.billed) + ', more than its ₹' + ce_rupees(x.expected) + ' share.' });
+    if (x.status === 'Ready to bill' && rule && rule.trigger === 'final_report') warnings.push({ level: 'warn', text: x.code + ': Final Report filed (' + x.report_no + ') but not billed yet.' });
+  });
+  active.forEach(function (x) {
+    var since = x.bill.submitted_on ? ce_daysBetween(x.bill.submitted_on, today) : 0;
+    if (x.balance > 0 && since > 45) warnings.push({ level: 'warn', text: x.bill.bill_no + ' submitted ' + since + ' days ago; ₹' + ce_rupees(x.balance) + ' still due. Follow up.' });
+  });
+  if (gross - allocated > 0) warnings.push({ level: 'warn', text: '₹' + ce_rupees(gross - allocated) + ' received but not yet matched to a bill.' });
+  if (['Completed', 'Closed'].indexOf(project.status) !== -1) {
+    if (sanctioned !== billed) warnings.push({ level: 'error', text: 'Project closed but billed (₹' + ce_rupees(billed) + ') ≠ sanctioned (₹' + ce_rupees(sanctioned) + '). Difference ₹' + ce_rupees(sanctioned - billed) + '.' });
+    if (outstanding !== 0) warnings.push({ level: 'error', text: 'Project closed but ₹' + ce_rupees(outstanding) + ' is still outstanding.' });
+  }
+
+  // Ledger, oldest first, with a running balance owed by the funder.
+  var events = [];
+  active.forEach(function (x) { events.push({ date: x.bill.submitted_on || x.bill.bill_date, kind: 'bill', ref: x.bill.bill_no, text: 'Bill ' + x.bill.bill_no + ' (' + x.bill.type + ')', amount: x.net }); });
+  payments.forEach(function (x) { events.push({ date: x.received_on, kind: 'payment', ref: x.reference, text: 'Payment received · ' + (x.mode || '') + (x.reference ? ' · ' + x.reference : ''), amount: -ce_paise(x.gross), deductions: ce_paise(x.tds) + ce_paise(x.gst_withheld) + ce_paise(x.other_deductions) }); });
+  adjustments.forEach(function (a) { events.push({ date: a.date, kind: a.type, ref: a.id, text: a.type.replace('_', ' ') + ': ' + a.reason, amount: a.type === 'correction' ? ce_paise(a.amount) : -ce_paise(a.amount) }); });
+  events.sort(function (a, c) { return String(a.date).localeCompare(String(c.date)) || (a.kind === 'bill' ? -1 : 1); });
+  var run = 0;
+  events.forEach(function (e) { run += e.amount; e.balance = run; });
+
+  var R = function (pz) { return ce_rupees(pz); };
+  return {
+    totals: {
+      sanctioned: R(sanctioned), billed: R(billed), received_gross: R(gross), deductions: R(deductions), received_net: R(gross - deductions),
+      allocated: R(allocated), unallocated: R(gross - allocated), outstanding: R(outstanding), unbilled: R(sanctioned - billed), written_off: R(writeOffs)
+    },
+    bills: billView.map(function (x) { return { bill: x.bill, status: x.status, lines: x.lines, allocated: R(x.allocated), credits: R(x.credits), balance: R(x.balance) }; })
+      .sort(function (a, c) { return String(c.bill.bill_date).localeCompare(String(a.bill.bill_date)) || String(c.bill.bill_no).localeCompare(String(a.bill.bill_no)); }),
+    payments: payments.map(function (x) {
+      var al = allocs.filter(function (a) { return String(a.payment_id) === String(x.id); });
+      var c = ce_clean(x); c.allocations = al.map(ce_clean); c.unallocated = R(ce_paise(x.gross) - sum(al, function (a) { return ce_paise(a.amount); }));
+      return c;
+    }).sort(function (a, c) { return String(c.received_on).localeCompare(String(a.received_on)); }),
+    adjustments: adjustments.map(ce_clean),
+    batches: batches.map(function (x) { x.expected = R(x.expected); x.billed = R(x.billed); x.received = R(x.received); return x; }),
+    ledger: events.map(function (e) { e.amount = R(e.amount); e.balance = R(e.balance); if (e.deductions !== undefined) e.deductions = R(e.deductions); return e; }),
+    warnings: warnings,
+    rule: rule ? ce_clean(rule) : null,
+    rules: rules.map(ce_clean),
+    budget: mine('BudgetLines').sort(function (a, c) { return Number(a.sort_order) - Number(c.sort_order); }).map(ce_clean),
+    sanctions: mine('Sanctions').sort(function (a, c) { return Number(c.version) - Number(a.version); }).map(ce_clean)
+  };
+}
+
+function ce_finOverview(P, user, p) {
+  var project = ce_finProject(P, user, p.project_id, 'view');
+  var st = ce_finState(P, project);
+  st.project = { id: project.id, code: project.code, name: project.name, status: project.status, funder: project.funder, funder_address: project.funder_address, ref_no: project.ref_no, sanctioned_amount: project.sanctioned_amount };
+  st.can_edit = ce_canAny(P, user, 'finance', ['create', 'edit']);
+  st.bill_types = CE_BILL_TYPES; st.pay_modes = CE_PAY_MODES; st.adj_types = CE_ADJ_TYPES;
+  var s = ce_settingsMap(P);
+  st.org = { name: s.org_name, tagline: s.org_tagline, address: s.org_address, phone: s.org_phone, email: s.org_email, pan: s.org_pan, gstin: s.org_gstin, signatory_name: s.signatory_name, signatory_designation: s.signatory_designation, bank_details: s.bank_details };
+  return st;
+}
+
+/** p: { project_id, amount, sanction_ref, sanction_date, reason } — every change keeps a version. */
+function ce_finSanction(P, user, p) {
+  var project = ce_finEdit(P, user, p.project_id);
+  var amt = ce_paise(p.amount);
+  if (amt <= 0) throw ce_err('validation', 'Enter the sanctioned amount.');
+  var prev = ce_live(P.store.all('Sanctions')).filter(function (r) { return String(r.project_id) === String(project.id); });
+  if ((prev.length || project.sanctioned_amount) && !String(p.reason || '').trim()) throw ce_err('validation', 'Give a reason for changing the sanctioned amount.');
+  var row = { id: P.store.nextId('SAN'), project_id: project.id, version: prev.length + 1, amount: ce_rupees(amt), sanction_ref: String(p.sanction_ref || '').trim(), sanction_date: p.sanction_date || '', reason: String(p.reason || 'Initial sanction').trim() };
+  var st = ce_stamp(P, user.email); Object.keys(st).forEach(function (k) { row[k] = st[k]; });
+  P.store.insert('Sanctions', row);
+  var before = project.sanctioned_amount;
+  P.store.update('Projects', project, { sanctioned_amount: ce_rupees(amt), updated_at: P.now(), updated_by: user.email });
+  ce_audit(P, user.email, 'sanction', 'finance', project.id, project.code + ' sanctioned amount v' + row.version + ': ₹' + ce_rupees(amt), { sanctioned_amount: [String(before || ''), String(ce_rupees(amt))] });
+  return ce_finOverview(P, user, { project_id: project.id });
+}
+
+/** p: { project_id, lines: [{ id?, name, basis, rate, qty }] } — replaces the budget lines. */
+function ce_finBudget(P, user, p) {
+  var project = ce_finEdit(P, user, p.project_id);
+  var existing = ce_live(P.store.all('BudgetLines')).filter(function (r) { return String(r.project_id) === String(project.id); });
+  var keep = [];
+  var st = ce_stamp(P, user.email);
+  (p.lines || []).forEach(function (l, i) {
+    if (!String(l.name || '').trim()) return;
+    var amount = ce_rupees(Math.round(ce_paise(l.rate) * (Number(l.qty) || 0)));
+    var data = { name: String(l.name).trim(), basis: l.basis || 'lump_sum', rate: ce_rupees(ce_paise(l.rate)), qty: Number(l.qty) || 0, amount: amount, sort_order: (i + 1) * 10 };
+    var cur = l.id && existing.filter(function (e) { return String(e.id) === String(l.id); })[0];
+    if (cur) { keep.push(String(cur.id)); P.store.update('BudgetLines', cur, Object.assign(data, { updated_at: st.updated_at, updated_by: user.email })); }
+    else { var row = Object.assign({ id: P.store.nextId('BGL'), project_id: project.id }, data, st); P.store.insert('BudgetLines', row); keep.push(row.id); }
+  });
+  existing.forEach(function (e) { if (keep.indexOf(String(e.id)) === -1) P.store.update('BudgetLines', e, { is_deleted: true, updated_at: st.updated_at, updated_by: user.email }); });
+  ce_audit(P, user.email, 'update', 'finance', project.id, project.code + ' budget lines updated (' + keep.length + ')');
+  return ce_finOverview(P, user, { project_id: project.id });
+}
+
+/** p: { project_id, name, unit: 'batch'|'custom', amount, trigger: 'final_report'|'none', note } — a suggestion only. */
+function ce_finRule(P, user, p) {
+  var project = ce_finEdit(P, user, p.project_id);
+  if (!String(p.name || '').trim()) throw ce_err('validation', 'Describe the billing rule.');
+  if (p.unit === 'batch' && ce_paise(p.amount) <= 0) throw ce_err('validation', 'Enter the amount per batch.');
+  var now = P.now();
+  ce_live(P.store.all('BillingRules')).forEach(function (r) {
+    if (String(r.project_id) === String(project.id) && ce_true(r.active)) P.store.update('BillingRules', r, { active: false, updated_at: now, updated_by: user.email });
+  });
+  var row = { id: P.store.nextId('BRL'), project_id: project.id, name: String(p.name).trim(), unit: p.unit === 'batch' ? 'batch' : 'custom', amount: ce_rupees(ce_paise(p.amount)), trigger: p.trigger === 'final_report' ? 'final_report' : 'none', note: String(p.note || '').trim(), active: true };
+  var st = ce_stamp(P, user.email); Object.keys(st).forEach(function (k) { row[k] = st[k]; });
+  P.store.insert('BillingRules', row);
+  ce_audit(P, user.email, 'update', 'finance', project.id, project.code + ' billing rule: ' + row.name);
+  return ce_finOverview(P, user, { project_id: project.id });
+}
+
+function ce_nextBillNo(P, date) {
+  var prefix = ce_settingsMap(P).bill_prefix || 'BILL';
+  var fy = ce_fy(date);
+  var start = prefix + '/' + fy + '/';
+  var n = ce_live(P.store.all('Bills')).filter(function (b) { return String(b.bill_no).indexOf(start) === 0; }).length + 1;
+  return start + ce_pad(n, 3);
+}
+
+/**
+ * Create or edit a DRAFT bill. p: { bill: { id?, project_id, bill_date, type, period_from, period_to, advance_adjusted, notes,
+ *   lines: [{ batch_id, budget_line_id, description, qty, rate }] }, override_reason }
+ * Going over the sanction or a batch's share needs an override reason (recorded and audited).
+ */
+function ce_finBillSave(P, user, p) {
+  var input = p.bill || {};
+  var project = ce_finEdit(P, user, input.project_id);
+  var cur = input.id ? ce_find(P, 'Bills', input.id) : null;
+  if (input.id && (!cur || String(cur.project_id) !== String(project.id))) throw ce_err('not_found', 'Bill not found.');
+  if (cur && cur.status !== 'draft') throw ce_err('validation', 'Only draft bills can be edited. Revise a rejected bill to change it.');
+  if (CE_BILL_TYPES.indexOf(input.type) === -1) throw ce_err('validation', 'Choose the bill type.');
+  if (isNaN(ce_dateToUTC(input.bill_date))) throw ce_err('validation', 'Bill date is required.');
+  var batchIds = ce_live(P.store.all('Batches')).filter(function (b) { return String(b.project_id) === String(project.id); }).map(function (b) { return String(b.id); });
+  var lines = (input.lines || []).filter(function (l) { return String(l.description || '').trim() || ce_paise(l.rate); }).map(function (l) {
+    if (l.batch_id && batchIds.indexOf(String(l.batch_id)) === -1) throw ce_err('validation', 'A line refers to a batch outside this project.');
+    var qty = Number(l.qty === '' || l.qty === undefined ? 1 : l.qty);
+    if (!isFinite(qty) || qty <= 0) throw ce_err('validation', 'Line quantities must be positive.');
+    var rate = ce_paise(l.rate);
+    if (rate <= 0) throw ce_err('validation', 'Every line needs a rate/amount.');
+    if (!String(l.description || '').trim()) throw ce_err('validation', 'Every line needs a description.');
+    return { batch_id: l.batch_id || '', budget_line_id: l.budget_line_id || '', description: String(l.description).trim(), qty: qty, rate: rate, amount: Math.round(rate * qty) };
+  });
+  if (!lines.length) throw ce_err('validation', 'Add at least one line.');
+  var gross = lines.reduce(function (s, l) { return s + l.amount; }, 0);
+  var adv = ce_paise(input.advance_adjusted);
+  if (adv < 0 || adv > gross) throw ce_err('validation', 'Advance adjusted must be between 0 and the bill total.');
+  var net = gross - adv;
+
+  // Over-limit checks against what is already billed (including other drafts would be too strict; drafts are excluded).
+  var st = ce_finState(P, project);
+  var problems = [];
+  var sanctioned = ce_paise(project.sanctioned_amount);
+  if (sanctioned && ce_paise(st.totals.billed) + net > sanctioned) problems.push('this bill takes the total billed to ₹' + ce_rupees(ce_paise(st.totals.billed) + net) + ', above the sanctioned ₹' + ce_rupees(sanctioned));
+  st.batches.forEach(function (b) {
+    var add = lines.filter(function (l) { return String(l.batch_id) === String(b.batch_id); }).reduce(function (s, l) { return s + l.amount; }, 0);
+    if (add && ce_paise(b.expected) && ce_paise(b.billed) + add > ce_paise(b.expected)) problems.push(b.code + ' would be billed ₹' + ce_rupees(ce_paise(b.billed) + add) + ', above its ₹' + b.expected + ' share');
+  });
+  var override = String(p.override_reason || '').trim();
+  if (problems.length && !override) throw ce_err('over_limit', 'Check the amounts: ' + problems.join('; ') + '. To continue anyway, give a reason.');
+
+  var now = P.now();
+  var data = {
+    bill_date: input.bill_date, type: input.type, period_from: input.period_from || '', period_to: input.period_to || '',
+    gross: ce_rupees(gross), advance_adjusted: ce_rupees(adv), net: ce_rupees(net), notes: String(input.notes || '').trim(), override_reason: problems.length ? override : ''
+  };
+  var bill;
+  if (cur) {
+    bill = P.store.update('Bills', cur, Object.assign(data, { updated_at: now, updated_by: user.email }));
+    ce_live(P.store.all('BillLines')).forEach(function (l) { if (String(l.bill_id) === String(cur.id)) P.store.update('BillLines', l, { is_deleted: true, updated_at: now, updated_by: user.email }); });
+  } else {
+    bill = Object.assign({ id: P.store.nextId('BIL'), project_id: project.id, bill_no: ce_nextBillNo(P, input.bill_date), status: 'draft', submitted_on: '', submitted_to: '', ack_ref: '', revises_bill_id: input.revises_bill_id || '', file_id: '' }, data, ce_stamp(P, user.email));
+    P.store.insert('Bills', bill);
+  }
+  var stamp = ce_stamp(P, user.email);
+  P.store.insertMany('BillLines', lines.map(function (l) {
+    return Object.assign({ id: P.store.nextId('BLN'), bill_id: bill.id, batch_id: l.batch_id, budget_line_id: l.budget_line_id, description: l.description, qty: l.qty, rate: ce_rupees(l.rate), amount: ce_rupees(l.amount) }, stamp);
+  }));
+  ce_audit(P, user.email, cur ? 'update' : 'create', 'finance', bill.id, 'Bill ' + bill.bill_no + ' draft: ₹' + ce_rupees(net) + (problems.length ? ' — OVER LIMIT: ' + override : ''));
+  var out = ce_finOverview(P, user, { project_id: project.id });
+  out.saved_bill_id = bill.id;
+  return out;
+}
+
+function ce_finBill(P, user, billId) {
+  var b = ce_find(P, 'Bills', billId);
+  if (!b) throw ce_err('not_found', 'Bill not found.');
+  var project = ce_finEdit(P, user, b.project_id);
+  return { b: b, project: project };
+}
+
+/** p: { bill_id, submitted_on, submitted_to, ack_ref, html } — locks the bill and stores its PDF. */
+function ce_finBillSubmit(P, user, p) {
+  var x = ce_finBill(P, user, p.bill_id);
+  if (x.b.status !== 'draft') throw ce_err('validation', 'This bill has already been submitted.');
+  if (isNaN(ce_dateToUTC(p.submitted_on))) throw ce_err('validation', 'Enter the date it was submitted.');
+  var fileId = '';
+  if (String(p.html || '').length > 300) fileId = P.drive.saveHtmlAsPdf(['Projects', x.project.code, 'Bills'], String(x.b.bill_no).replace(/\//g, '-') + '.pdf', String(p.html));
+  P.store.update('Bills', x.b, { status: 'submitted', submitted_on: p.submitted_on, submitted_to: String(p.submitted_to || '').trim(), ack_ref: String(p.ack_ref || '').trim(), file_id: fileId || '', updated_at: P.now(), updated_by: user.email });
+  ce_audit(P, user.email, 'submit', 'finance', x.b.id, 'Bill ' + x.b.bill_no + ' submitted on ' + p.submitted_on + ' (₹' + x.b.net + ')');
+  return ce_finOverview(P, user, { project_id: x.project.id });
+}
+
+/** p: { bill_id, action: 'reject'|'cancel'|'delete'|'revise', reason } */
+function ce_finBillAction(P, user, p) {
+  var x = ce_finBill(P, user, p.bill_id);
+  var b = x.b;
+  var allocated = ce_live(P.store.all('Allocations')).some(function (a) { return String(a.bill_id) === String(b.id); });
+  var now = P.now();
+  if (p.action === 'delete') {
+    if (b.status !== 'draft') throw ce_err('validation', 'Only drafts can be deleted.');
+    P.store.update('Bills', b, { is_deleted: true, updated_at: now, updated_by: user.email });
+    ce_audit(P, user.email, 'delete', 'finance', b.id, 'Draft bill ' + b.bill_no + ' deleted');
+  } else if (p.action === 'reject' || p.action === 'cancel') {
+    if (!String(p.reason || '').trim()) throw ce_err('validation', 'Give a reason.');
+    if (allocated) throw ce_err('validation', 'Payments are already matched to this bill. Use a credit note instead.');
+    if (p.action === 'reject' && b.status === 'draft') throw ce_err('validation', 'A draft cannot be rejected; delete or edit it.');
+    P.store.update('Bills', b, { status: p.action === 'reject' ? 'rejected' : 'cancelled', notes: (b.notes ? b.notes + '\n' : '') + (p.action === 'reject' ? 'Rejected: ' : 'Cancelled: ') + String(p.reason).trim(), updated_at: now, updated_by: user.email });
+    ce_audit(P, user.email, p.action, 'finance', b.id, 'Bill ' + b.bill_no + ' ' + p.action + 'ed: ' + p.reason);
+  } else if (p.action === 'revise') {
+    if (b.status !== 'rejected') throw ce_err('validation', 'Only rejected bills can be revised.');
+    var lines = ce_live(P.store.all('BillLines')).filter(function (l) { return String(l.bill_id) === String(b.id); });
+    return ce_finBillSave(P, user, { bill: { project_id: b.project_id, bill_date: ce_localToday(P), type: b.type, period_from: b.period_from, period_to: b.period_to, advance_adjusted: b.advance_adjusted, notes: 'Revision of ' + b.bill_no, revises_bill_id: b.id, lines: lines.map(function (l) { return { batch_id: l.batch_id, budget_line_id: l.budget_line_id, description: l.description, qty: l.qty, rate: l.rate }; }) }, override_reason: p.reason || 'Revision of rejected bill ' + b.bill_no });
+  } else throw ce_err('bad_request', 'Unknown action.');
+  return ce_finOverview(P, user, { project_id: x.project.id });
+}
+
+/**
+ * Record money received. p: { payment: { project_id, received_on, mode, reference, gross, tds, gst_withheld, other_deductions,
+ *   deduction_notes, notes }, allocations: [{ bill_id, amount }] }
+ * gross = amount the bill(s) are settled by (payment + deductions); net = what reached the bank.
+ */
+function ce_finPayment(P, user, p) {
+  var input = p.payment || {};
+  var project = ce_finEdit(P, user, input.project_id);
+  if (isNaN(ce_dateToUTC(input.received_on))) throw ce_err('validation', 'Enter the date received.');
+  var gross = ce_paise(input.gross);
+  if (gross <= 0) throw ce_err('validation', 'Enter the gross amount (before deductions).');
+  var tds = ce_paise(input.tds), gst = ce_paise(input.gst_withheld), other = ce_paise(input.other_deductions);
+  if (tds < 0 || gst < 0 || other < 0) throw ce_err('validation', 'Deductions cannot be negative.');
+  if (tds + gst + other > gross) throw ce_err('validation', 'Deductions are more than the gross amount.');
+  if ((tds || gst || other) && !String(input.deduction_notes || '').trim() && other) throw ce_err('validation', 'Explain the other deductions.');
+  var row = {
+    id: P.store.nextId('PAY'), project_id: project.id, received_on: input.received_on, mode: input.mode || '', reference: String(input.reference || '').trim(),
+    gross: ce_rupees(gross), tds: ce_rupees(tds), gst_withheld: ce_rupees(gst), other_deductions: ce_rupees(other),
+    deduction_notes: String(input.deduction_notes || '').trim(), net: ce_rupees(gross - tds - gst - other), notes: String(input.notes || '').trim()
+  };
+  ce_finCheckAllocations(P, project, row, gross, p.allocations || []);
+  var st = ce_stamp(P, user.email); Object.keys(st).forEach(function (k) { row[k] = st[k]; });
+  P.store.insert('Payments', row);
+  ce_finInsertAllocations(P, user, row.id, p.allocations || []);
+  ce_audit(P, user.email, 'payment', 'finance', row.id, project.code + ' payment ₹' + row.gross + ' (net ₹' + row.net + ') received ' + row.received_on);
+  return ce_finOverview(P, user, { project_id: project.id });
+}
+
+function ce_finCheckAllocations(P, project, payment, availablePaise, allocations) {
+  var st = ce_finState(P, project);
+  var total = 0;
+  var seen = {};
+  allocations.forEach(function (a) {
+    var amt = ce_paise(a.amount);
+    if (!amt) return;
+    if (amt < 0) throw ce_err('validation', 'Allocated amounts must be positive.');
+    if (seen[a.bill_id]) throw ce_err('validation', 'A bill appears twice in the allocation.');
+    seen[a.bill_id] = true;
+    var bv = st.bills.filter(function (x) { return String(x.bill.id) === String(a.bill_id); })[0];
+    if (!bv) throw ce_err('validation', 'Bill not found in this project.');
+    if (CE_ACTIVE_BILL.indexOf(bv.status) === -1) throw ce_err('validation', 'Bill ' + bv.bill.bill_no + ' is ' + bv.status + '; only submitted bills can be paid.');
+    if (amt > ce_paise(bv.balance)) throw ce_err('validation', 'Bill ' + bv.bill.bill_no + ' only has ₹' + bv.balance + ' due.');
+    total += amt;
+  });
+  if (total > availablePaise) throw ce_err('validation', 'Allocated ₹' + ce_rupees(total) + ' is more than the ₹' + ce_rupees(availablePaise) + ' available in this payment.');
+}
+
+function ce_finInsertAllocations(P, user, paymentId, allocations) {
+  var st = ce_stamp(P, user.email);
+  var rows = allocations.filter(function (a) { return ce_paise(a.amount) > 0; }).map(function (a) {
+    return Object.assign({ id: P.store.nextId('ALC'), payment_id: paymentId, bill_id: a.bill_id, amount: ce_rupees(ce_paise(a.amount)) }, st);
+  });
+  if (rows.length) P.store.insertMany('Allocations', rows);
+}
+
+/** Match more of an existing payment to bills. p: { payment_id, allocations: [{ bill_id, amount }] } */
+function ce_finAllocate(P, user, p) {
+  var pay = ce_find(P, 'Payments', p.payment_id);
+  if (!pay) throw ce_err('not_found', 'Payment not found.');
+  var project = ce_finEdit(P, user, pay.project_id);
+  var used = ce_live(P.store.all('Allocations')).filter(function (a) { return String(a.payment_id) === String(pay.id); }).reduce(function (s, a) { return s + ce_paise(a.amount); }, 0);
+  ce_finCheckAllocations(P, project, pay, ce_paise(pay.gross) - used, p.allocations || []);
+  ce_finInsertAllocations(P, user, pay.id, p.allocations || []);
+  ce_audit(P, user.email, 'allocate', 'finance', pay.id, 'Payment ' + (pay.reference || pay.id) + ' matched to bills');
+  return ce_finOverview(P, user, { project_id: project.id });
+}
+
+/** p: { project_id, bill_id?, type: credit_note|write_off|correction, amount, date, reason } */
+function ce_finAdjust(P, user, p) {
+  var project = ce_finEdit(P, user, p.project_id);
+  if (CE_ADJ_TYPES.indexOf(p.type) === -1) throw ce_err('validation', 'Choose the adjustment type.');
+  var amt = ce_paise(p.amount);
+  if (!amt || (p.type !== 'correction' && amt < 0)) throw ce_err('validation', 'Enter a positive amount' + (p.type === 'correction' ? ' (or negative to reduce)' : '') + '.');
+  if (!String(p.reason || '').trim()) throw ce_err('validation', 'Give a reason.');
+  if (p.bill_id) {
+    var st = ce_finState(P, project);
+    var bv = st.bills.filter(function (x) { return String(x.bill.id) === String(p.bill_id); })[0];
+    if (!bv || CE_ACTIVE_BILL.indexOf(bv.status) === -1) throw ce_err('validation', 'Choose a submitted bill.');
+    if (p.type !== 'correction' && amt > ce_paise(bv.balance)) throw ce_err('validation', 'Bill ' + bv.bill.bill_no + ' only has ₹' + bv.balance + ' due.');
+  } else if (p.type !== 'correction') throw ce_err('validation', 'Credit notes and write-offs must be against a bill.');
+  var row = { id: P.store.nextId('ADJ'), project_id: project.id, bill_id: p.bill_id || '', type: p.type, amount: ce_rupees(amt), date: p.date || ce_localToday(P), reason: String(p.reason).trim() };
+  var s = ce_stamp(P, user.email); Object.keys(s).forEach(function (k) { row[k] = s[k]; });
+  P.store.insert('FinAdjustments', row);
+  ce_audit(P, user.email, 'adjust', 'finance', row.id, project.code + ' ' + p.type.replace('_', ' ') + ' ₹' + row.amount + ': ' + row.reason);
+  return ce_finOverview(P, user, { project_id: project.id });
+}
+
+function ce_finBillDownload(P, user, p) {
+  var b = ce_find(P, 'Bills', p.bill_id);
+  if (!b) throw ce_err('not_found', 'Bill not found.');
+  ce_finProject(P, user, b.project_id, 'view');
+  if (!b.file_id) throw ce_err('not_found', 'No PDF stored for this bill (demo mode, or submitted without one).');
+  return { name: String(b.bill_no).replace(/\//g, '-') + '.pdf', mime: 'application/pdf', data: P.drive.readFile(b.file_id) };
 }
 
 /* ====================================================================== */
@@ -1899,6 +2329,17 @@ function ce_route(P, req) {
     case 'report.file': return locked(function () { return ce_reportFile(P, user, p); });
     case 'report.submitted': return locked(function () { return ce_reportSubmitted(P, user, p); });
     case 'report.download': return ce_reportDownload(P, user, p);
+    case 'finance.overview': return ce_finOverview(P, user, p);
+    case 'finance.sanction': return locked(function () { return ce_finSanction(P, user, p); });
+    case 'finance.budget': return locked(function () { return ce_finBudget(P, user, p); });
+    case 'finance.rule': return locked(function () { return ce_finRule(P, user, p); });
+    case 'finance.bill.save': return locked(function () { return ce_finBillSave(P, user, p); });
+    case 'finance.bill.submit': return locked(function () { return ce_finBillSubmit(P, user, p); });
+    case 'finance.bill.action': return locked(function () { return ce_finBillAction(P, user, p); });
+    case 'finance.bill.download': return ce_finBillDownload(P, user, p);
+    case 'finance.payment': return locked(function () { return ce_finPayment(P, user, p); });
+    case 'finance.allocate': return locked(function () { return ce_finAllocate(P, user, p); });
+    case 'finance.adjust': return locked(function () { return ce_finAdjust(P, user, p); });
     case 'admin.pdfTest': // Super Admin diagnostic: convert HTML to PDF and return it, saving nothing.
       if (user.role !== 'super_admin') throw ce_err('forbidden', 'Super Admin only.');
       return { data: P.drive.htmlToPdfBase64(String(p.html || '')) };

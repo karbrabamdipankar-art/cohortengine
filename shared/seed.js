@@ -62,7 +62,8 @@ var CE_SEED_SETTINGS = {
   org_name: 'The Beginners', org_tagline: 'Where we create leaders', org_address: 'Mawkhar, Shillong, Meghalaya – 793001',
   org_phone: '', org_email: '', org_website: '', org_pan: '', org_gstin: '',
   signatory_name: '', signatory_designation: 'Authorized Signatory',
-  attendance_min_pct: '80', photos_min_per_day: '2', session_hours: '6'
+  attendance_min_pct: '80', photos_min_per_day: '2', session_hours: '6',
+  bill_prefix: 'BEG-BILL', bank_details: ''
 };
 
 /**

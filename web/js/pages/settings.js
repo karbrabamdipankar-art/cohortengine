@@ -1,11 +1,11 @@
 // Settings: organisation details, dropdown lists, roles & permissions.
-import { h, clear, toast, spinner, emptyState, isTrue, formDialog } from '../ui.js?v=0.5.0';
-import { icon } from '../icons.js?v=0.5.0';
-import { api } from '../api.js?v=0.5.0';
-import { state, can, me } from '../state.js?v=0.5.0';
-import { setTopTabs } from '../shell.js?v=0.5.0';
-import { buildForm } from '../form.js?v=0.5.0';
-import { OP_KEYS, OP_LETTERS } from '../rules.js?v=0.5.0';
+import { h, clear, toast, spinner, emptyState, isTrue, formDialog } from '../ui.js?v=0.6.0';
+import { icon } from '../icons.js?v=0.6.0';
+import { api } from '../api.js?v=0.6.0';
+import { state, can, me } from '../state.js?v=0.6.0';
+import { setTopTabs } from '../shell.js?v=0.6.0';
+import { buildForm } from '../form.js?v=0.6.0';
+import { OP_KEYS, OP_LETTERS } from '../rules.js?v=0.6.0';
 
 export const MODULE = 'settings';
 
@@ -61,6 +61,13 @@ function orgTab(body) {
       fields: [
         { key: 'signatory_name', label: 'Name' },
         { key: 'signatory_designation', label: 'Designation' }
+      ]
+    },
+    {
+      title: 'Bills',
+      fields: [
+        { key: 'bill_prefix', label: 'Bill number prefix', help: 'Bills are numbered PREFIX/2026-27/001, restarting each financial year.' },
+        { key: 'bank_details', label: 'Bank details printed on bills', type: 'textarea', placeholder: 'Account name, account no., bank, branch, IFSC' }
       ]
     },
     {

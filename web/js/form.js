@@ -1,5 +1,5 @@
 // Form builder: sections of fields → DOM, with get/validate.
-import { h, isTrue } from './ui.js?v=0.5.0';
+import { h, isTrue } from './ui.js?v=0.6.0';
 
 /**
  * sections: [{ title, note?, fields: [field] }]
@@ -85,7 +85,14 @@ function rowsEditor(f, value, ro) {
     inputs.length = 0;
     rows.forEach((r, i) => {
       const cells = f.columns.map((c) => {
-        const inp = h('input', { class: 'input', type: c.type === 'number' ? 'number' : 'text', value: r[c.key] ?? '', readOnly: ro, placeholder: c.placeholder || '', oninput: (e) => { r[c.key] = e.target.value; } });
+        if (c.type === 'select') {
+          const sel = h('select', { class: 'input', disabled: ro, onchange: (e) => { r[c.key] = e.target.value; f.onRowChange && f.onRowChange(r, c.key, draw); } },
+            h('option', { value: '' }, c.placeholder || '—'), (typeof c.options === 'function' ? c.options() : c.options || []).map((o) => h('option', { value: o.value }, o.label)));
+          sel.value = r[c.key] ?? '';
+          return h('td', null, sel);
+        }
+        const inp = h('input', { class: 'input', type: c.type === 'number' ? 'number' : 'text', value: r[c.key] ?? '', readOnly: ro, placeholder: c.placeholder || '', step: c.type === 'number' ? 'any' : null,
+          oninput: (e) => { r[c.key] = e.target.value; f.onRowInput && f.onRowInput(rows); } });
         return h('td', null, inp);
       });
       body.append(h('tr', { style: { cursor: 'default' } },
