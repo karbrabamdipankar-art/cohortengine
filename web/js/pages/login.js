@@ -1,6 +1,6 @@
 // Sign-in page: Google Identity Services button, or demo-role picker in demo mode.
-import { h, clear, avatar, spinner } from '../ui.js?v=0.6.0';
-import { api, setToken, DEMO } from '../api.js?v=0.6.0';
+import { h, clear, avatar, spinner } from '../ui.js?v=0.7.0';
+import { api, setToken, DEMO } from '../api.js?v=0.7.0';
 
 const cfg = window.COHORT_CONFIG || {};
 
@@ -39,7 +39,7 @@ export function showLogin(root, { message, onSignedIn }) {
       body.append(h('div', { class: 'login-msg' }, 'Demo mode with sample data. Pick a role to explore. Everything stays in this browser only and never reaches the real records.'));
       const box = h('div', { class: 'demo-roles' });
       body.append(box);
-      import('../mock.js?v=0.6.0').then((m) => {
+      import('../mock.js?v=0.7.0').then((m) => {
         for (const u of m.demoUsers()) {
           box.append(h('button', { class: 'demo-role', onclick: () => finish({ demoEmail: u.email }) },
             avatar(u.name, '', 34),

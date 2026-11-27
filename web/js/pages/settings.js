@@ -1,11 +1,11 @@
 // Settings: organisation details, dropdown lists, roles & permissions.
-import { h, clear, toast, spinner, emptyState, isTrue, formDialog } from '../ui.js?v=0.6.0';
-import { icon } from '../icons.js?v=0.6.0';
-import { api } from '../api.js?v=0.6.0';
-import { state, can, me } from '../state.js?v=0.6.0';
-import { setTopTabs } from '../shell.js?v=0.6.0';
-import { buildForm } from '../form.js?v=0.6.0';
-import { OP_KEYS, OP_LETTERS } from '../rules.js?v=0.6.0';
+import { h, clear, toast, spinner, emptyState, isTrue, formDialog } from '../ui.js?v=0.7.0';
+import { icon } from '../icons.js?v=0.7.0';
+import { api } from '../api.js?v=0.7.0';
+import { state, can, me } from '../state.js?v=0.7.0';
+import { setTopTabs } from '../shell.js?v=0.7.0';
+import { buildForm } from '../form.js?v=0.7.0';
+import { OP_KEYS, OP_LETTERS } from '../rules.js?v=0.7.0';
 
 export const MODULE = 'settings';
 
@@ -68,6 +68,13 @@ function orgTab(body) {
       fields: [
         { key: 'bill_prefix', label: 'Bill number prefix', help: 'Bills are numbered PREFIX/2026-27/001, restarting each financial year.' },
         { key: 'bank_details', label: 'Bank details printed on bills', type: 'textarea', placeholder: 'Account name, account no., bank, branch, IFSC' }
+      ]
+    },
+    {
+      title: 'Public enquiry form',
+      note: 'When switched on, anyone with the link can send an enquiry. It lands in Enquiries as stage “New”, source “Website form”. Link: ' + location.origin + location.pathname.replace(/[^/]*$/, '') + 'enquire.html',
+      fields: [
+        { key: 'public_enquiry_enabled', label: 'Accept enquiries from the public form', type: 'select', options: [{ value: 'no', label: 'No (form is closed)' }, { value: 'yes', label: 'Yes' }] }
       ]
     },
     {

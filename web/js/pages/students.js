@@ -1,10 +1,10 @@
 // Students: registration with Employment Exchange details, encrypted ID/bank numbers, import from Excel/CSV.
-import { h, avatar, pill, fmtDate } from '../ui.js?v=0.6.0';
-import { icon } from '../icons.js?v=0.6.0';
-import { mountList } from '../listPage.js?v=0.6.0';
-import { api } from '../api.js?v=0.6.0';
-import { state, can, me, listOptions, centreCode, centreOptions, projectOptions, projectName } from '../state.js?v=0.6.0';
-import { openImport } from './studentImport.js?v=0.6.0';
+import { h, avatar, pill, fmtDate } from '../ui.js?v=0.7.0';
+import { icon } from '../icons.js?v=0.7.0';
+import { mountList } from '../listPage.js?v=0.7.0';
+import { api } from '../api.js?v=0.7.0';
+import { state, can, me, listOptions, centreCode, centreOptions, projectOptions, projectName } from '../state.js?v=0.7.0';
+import { openImport } from './studentImport.js?v=0.7.0';
 
 export const MODULE = 'students';
 const STATUS_PILL = { Registered: 'grey', Enrolled: 'blue', 'In training': 'purple', Completed: 'green', 'Dropped out': 'red' };

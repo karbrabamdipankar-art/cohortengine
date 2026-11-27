@@ -1,6 +1,6 @@
 // Audit log: who changed what, when. Read-only.
-import { h, pill, fmtDateTime } from '../ui.js?v=0.6.0';
-import { mountList } from '../listPage.js?v=0.6.0';
+import { h, pill, fmtDateTime } from '../ui.js?v=0.7.0';
+import { mountList } from '../listPage.js?v=0.7.0';
 
 export const MODULE = 'audit';
 const ACTION_PILL = { create: 'green', update: 'blue', delete: 'red', deactivate: 'orange', activate: 'green', login: 'grey' };

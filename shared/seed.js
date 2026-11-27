@@ -63,7 +63,7 @@ var CE_SEED_SETTINGS = {
   org_phone: '', org_email: '', org_website: '', org_pan: '', org_gstin: '',
   signatory_name: '', signatory_designation: 'Authorized Signatory',
   attendance_min_pct: '80', photos_min_per_day: '2', session_hours: '6',
-  bill_prefix: 'BEG-BILL', bank_details: ''
+  bill_prefix: 'BEG-BILL', bank_details: '', public_enquiry_enabled: 'no'
 };
 
 /**
@@ -92,6 +92,16 @@ function ce_seed(P, opts) {
     added.push('list ' + name);
   });
   if (rows.length) P.store.insertMany('Lists', rows);
+
+  // Enquiry pipeline stages (final stages close an enquiry; "Converted" is the successful one).
+  if (!lists.some(function (l) { return l.list_name === 'enquiry_stage'; })) {
+    var stages = [['New', false, false], ['Contacted', false, false], ['Counselled', false, false], ['Documents pending', false, false], ['Eligible', false, false],
+      ['Converted', true, true], ['Not interested', true, false], ['Not eligible', true, false], ['Not reachable', true, false]];
+    P.store.insertMany('Lists', stages.map(function (s, i) {
+      return withStamp({ id: P.store.nextId('LST'), list_name: 'enquiry_stage', value: s[0], label: s[0], color: '', sort_order: (i + 1) * 10, is_final: s[1], is_success: s[2], active: true });
+    }));
+    added.push('list enquiry_stage');
+  }
 
   // Roles: add default permissions for any role that has none.
   var roles = ce_live(P.store.all('Roles'));

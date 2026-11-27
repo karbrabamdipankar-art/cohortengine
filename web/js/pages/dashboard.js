@@ -1,9 +1,9 @@
 // Dashboard: KPIs, project targets per centre, getting-started checklist, build roadmap.
-import { h, clear, fmtNum, fmtMoney, fmtDate, pill, spinner } from '../ui.js?v=0.6.0';
-import { icon } from '../icons.js?v=0.6.0';
-import { api, DEMO } from '../api.js?v=0.6.0';
-import { state, can, me, setting } from '../state.js?v=0.6.0';
-import { parseTargets } from './projects.js?v=0.6.0';
+import { h, clear, fmtNum, fmtMoney, fmtDate, pill, spinner } from '../ui.js?v=0.7.0';
+import { icon } from '../icons.js?v=0.7.0';
+import { api, DEMO } from '../api.js?v=0.7.0';
+import { state, can, me, setting } from '../state.js?v=0.7.0';
+import { parseTargets } from './projects.js?v=0.7.0';
 
 export const MODULE = 'dashboard';
 
@@ -51,6 +51,8 @@ export function mount(view) {
     if (!live.length) left.append(h('div', { class: 'card card-pad' }, h('div', { class: 'card-title' }, 'Projects'), h('div', { class: 'muted' }, 'No approved or running project yet.')));
     for (const p of live) left.append(projectCard(p, centres, batches.filter((b) => b.project_id === p.id && b.status !== 'Cancelled')));
     clear(right);
+    const work = myWork(state.meta.counts);
+    if (work) right.append(work);
     if (can('attendance')) {
       const today = await api.sessionsDay().catch(() => null);
       if (today) right.append(todayCard(today));
@@ -106,6 +108,19 @@ function todayCard(t) {
     h('a', { href: '#/attendance', class: 'btn btn-light btn-sm', style: { marginTop: '10px' } }, 'Open day board'));
 }
 
+function myWork(c) {
+  if (!c || !(can('tasks') || can('complaints') || can('enquiries'))) return null;
+  const row = (n, label, href, bad) => h('a', { href, class: 'work-row' }, h('span', { class: 'work-n' + (bad && n ? ' bad' : '') }, n), h('span', null, label));
+  return h('div', { class: 'card card-pad' },
+    h('div', { class: 'card-title' }, icon('tasks', 16), 'My work'),
+    h('div', { class: 'work-grid' },
+      can('tasks') ? row(c.tasks_overdue, 'My tasks overdue', '#/tasks/deadlines', true) : null,
+      can('tasks') ? row(c.tasks_today, 'My tasks due today', '#/tasks/deadlines') : null,
+      can('enquiries') ? row(c.followups_due, 'Enquiry follow-ups due', '#/enquiries/followups', true) : null,
+      can('complaints') ? row(c.complaints_open, 'Open complaints', '#/complaints/list') : null,
+      can('complaints') ? row(c.complaints_overdue, 'Complaints past SLA', '#/complaints/list', true) : null));
+}
+
 function checklist(projects, users, centreRows) {
   const s = state.meta.settings;
   const activeCentres = centreRows.filter((c) => c.active === true || c.active === 'TRUE');
@@ -128,13 +143,13 @@ function checklist(projects, users, centreRows) {
 function roadmap() {
   const phases = [
     { n: 0, title: 'Foundation', text: 'Sign-in, roles, users, centres, projects, settings, audit log.' },
-    { n: 1, title: 'Run batches', text: 'Live: students, batches, attendance, check-in, photos, daily reports. Next: kits, batch Final Report, project finance.' },
+    { n: 1, title: 'Run batches', text: 'Live: students, batches, attendance, photos, daily reports, kits, Final Report, finance, enquiries, tasks, complaints.' },
     { n: 2, title: 'Outcomes & communication', text: 'Certificates, messages & alerts, feedback, placements, calendar.' },
     { n: 3, title: 'Money & self-service', text: 'Fees, stipends, expenses, student portal, offline mode.' }
   ];
   return h('div', { class: 'card card-pad' },
     h('div', { class: 'card-title' }, icon('sparkle', 16), 'Build roadmap'),
-    h('div', { class: 'roadmap' }, phases.map((p) => h('div', { class: 'phase' + (p.n === 0 ? ' now' : '') },
-      h('div', { class: 'phase-title' }, `Phase ${p.n} · ${p.title}`, p.n === 0 ? h('span', { class: 'pill pill-green', style: { marginLeft: '8px' } }, 'Live') : null),
+    h('div', { class: 'roadmap' }, phases.map((p) => h('div', { class: 'phase' + (p.n <= 1 ? ' now' : '') },
+      h('div', { class: 'phase-title' }, `Phase ${p.n} · ${p.title}`, p.n <= 1 ? h('span', { class: 'pill pill-green', style: { marginLeft: '8px' } }, 'Live') : null),
       h('div', { class: 'phase-text' }, p.text)))));
 }

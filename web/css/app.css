@@ -368,6 +368,29 @@ table.grid { width: 100%; border-collapse: collapse; }
 .mini-log div { padding: 2px 0; }
 .row-check { width: 16px; height: 16px; accent-color: var(--blue); }
 
+/* ---------- Kanban, timeline ---------- */
+.kanban { display: flex; gap: 12px; overflow-x: auto; padding-bottom: 10px; align-items: flex-start; }
+.kb-col { flex: 0 0 260px; background: rgba(255,255,255,.10); border: 1px dashed rgba(255,255,255,.25); border-radius: 12px; }
+.kb-col.over { background: rgba(255,255,255,.22); }
+.kb-head { display: flex; justify-content: space-between; align-items: center; color: #fff; font-weight: 600; padding: 8px 12px; border-radius: 12px 12px 0 0; clip-path: polygon(0 0, calc(100% - 12px) 0, 100% 50%, calc(100% - 12px) 100%, 0 100%); }
+.kb-count { background: rgba(255,255,255,.25); border-radius: 99rem; padding: 0 8px; font-size: 12px; margin-right: 10px; }
+.kb-body { padding: 8px; display: flex; flex-direction: column; gap: 8px; min-height: 80px; }
+.kb-card { background: #fff; border-radius: 10px; padding: 10px 12px; box-shadow: var(--sh-s); cursor: pointer; font-size: 13px; }
+.kb-card:hover { box-shadow: var(--sh-xl); }
+.kb-card.dragging { opacity: .5; }
+.kb-card .t { font-weight: 600; font-size: 14px; margin-bottom: 2px; }
+.kb-card .s { color: var(--text-3); font-size: 12px; }
+.kb-card .due-over { color: #c21b16; font-weight: 600; }
+.kb-empty { color: rgba(255,255,255,.5); text-align: center; padding: 14px; }
+.timeline { margin-top: 8px; }
+.tl-item { border-left: 2px solid var(--line-2); padding: 4px 0 10px 12px; margin-left: 4px; }
+.tl-head { display: flex; gap: 8px; align-items: center; font-size: 12px; }
+.tl-text { white-space: pre-wrap; margin-top: 3px; }
+.note-add { display: grid; gap: 8px; }
+.note-add-row { display: flex; gap: 8px; justify-content: flex-end; align-items: center; flex-wrap: wrap; }
+.nav-badge { margin-left: auto; background: var(--danger); color: #fff; border-radius: 99rem; font-size: 11px; font-weight: 700; padding: 0 7px; line-height: 18px; }
+@media (max-width: 1399px) { .nav-badge { position: absolute; top: 2px; right: 2px; padding: 0 5px; font-size: 10px; line-height: 15px; } }
+
 /* ---------- Misc ---------- */
 .soon-card { max-width: 720px; padding: 34px 32px; text-align: center; margin: 20px auto; }
 .soon-card .big-ic { width: 72px; height: 72px; border-radius: 20px; display: grid; place-items: center; margin: 0 auto 14px; background: var(--blue-soft); color: var(--primary-dark); }
@@ -378,3 +401,17 @@ table.grid { width: 100%; border-collapse: collapse; }
 .targets-table .input { height: 32px; width: 84px; }
 .right { text-align: right; }
 .footer { color: rgba(255,255,255,.6); font-size: 12px; padding: 0 24px 16px; display: flex; gap: 14px; }
+
+/* 1f: tasks checklist, overdue cells, complaint flags */
+.cl-item { display: flex; gap: 8px; align-items: center; padding: 5px 0; border-bottom: 1px solid #f1f4f6; }
+.cl-item.done span { text-decoration: line-through; color: var(--muted, #828b95); }
+.cl-item .icon-btn { margin-left: auto; }
+.checklist .input { margin-top: 6px; }
+td.due-over, .due-over { color: #c21b16; font-weight: 600; }
+.page-chips { margin-bottom: 12px; }
+.flag-sensitive { color: #c21b16; font-weight: 600; font-size: 12px; }
+.work-grid { display: grid; gap: 4px; }
+.work-row { display: flex; align-items: center; gap: 12px; padding: 6px 4px; border-radius: 8px; color: var(--text); text-decoration: none; }
+.work-row:hover { background: #f5f7f8; }
+.work-n { min-width: 34px; text-align: center; font-size: 18px; font-weight: 700; color: var(--blue); }
+.work-n.bad { color: #c21b16; }

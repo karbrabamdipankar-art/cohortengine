@@ -31,10 +31,13 @@ Get-ChildItem (Join-Path $root 'web\js') -Recurse -Filter *.js | Where-Object { 
   $new = [regex]::Replace($txt, $importRe, "`$1`$2?v=$version'")
   if ($new -ne $txt) { [IO.File]::WriteAllText($_.FullName, $new, $utf8) }
 }
-$indexPath = Join-Path $root 'web\index.html'
-$index = [IO.File]::ReadAllText($indexPath, [Text.Encoding]::UTF8)
-$index = [regex]::Replace($index, '(src|href)="(js/main\.js|css/app\.css|config\.js)(?:\?v=[^"]*)?"', "`$1=`"`$2?v=$version`"")
-[IO.File]::WriteAllText($indexPath, $index, $utf8)
+foreach ($page in 'index.html', 'enquire.html') {
+  $indexPath = Join-Path $root "web\$page"
+  if (-not (Test-Path $indexPath)) { continue }
+  $index = [IO.File]::ReadAllText($indexPath, [Text.Encoding]::UTF8)
+  $index = [regex]::Replace($index, '(src|href)="(js/main\.js|js/enquire\.js|css/app\.css|config\.js)(?:\?v=[^"]*)?"', "`$1=`"`$2?v=$version`"")
+  [IO.File]::WriteAllText($indexPath, $index, $utf8)
+}
 
 Write-Host "Built CohortEngine $version"
 Write-Host "  build\CohortEngine.gs  ($((Get-Item (Join-Path $root 'build\CohortEngine.gs')).Length) bytes)"

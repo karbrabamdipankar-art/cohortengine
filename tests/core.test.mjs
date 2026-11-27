@@ -315,6 +315,60 @@ ok(call(ACC, 'finance.adjust', { project_id: pid, bill_id: bill1.bill.id, type: 
 const repWithBill = call(A, 'report.data', { batch_id: bm.id }).data;
 ok(repWithBill.billing.length === 1 && repWithBill.billing[0].bill_no === 'BEG-BILL/2026-27/001', 'Final Report sees the bill reference');
 
+// ---------- 1f: enquiries, tasks, complaints ----------
+ok(call(A, 'meta.get').data.enquiry_stages.length === 9, 'enquiry stages seeded');
+const en1 = call(C, 'entity.save', { entity: 'enquiries', record: { name: 'Lead One', phone: '98111 22233', source: 'Walk-in', centre_pref_id: shl.id, next_followup_date: '2026-12-01' } });
+ok(en1.ok && en1.data.stage === 'New' && en1.data.counsellor_user_id && en1.data.phone === '9811122233', 'counsellor creates enquiry (stage New, self as counsellor)');
+const dupS = call(C, 'entity.save', { entity: 'enquiries', record: { name: 'Asha again', phone: '9876543210', centre_pref_id: shl.id } });
+ok(dupS.error.code === 'duplicate' && /student Asha/.test(dupS.error.message), 'duplicate phone of a student flagged');
+ok(call(C, 'entity.save', { entity: 'enquiries', record: { name: 'Asha again', phone: '9876543210', centre_pref_id: shl.id, allow_duplicate: true } }).ok, 'save anyway after confirmation');
+ok(/reason/.test(call(C, 'entity.save', { entity: 'enquiries', record: { id: en1.data.id, stage: 'Not interested' } }).error.message), 'lost stage needs a reason');
+ok(call(C, 'entity.save', { entity: 'enquiries', record: { name: 'Other centre', phone: '9800000001', centre_pref_id: tur.id } }).error.code === 'forbidden', 'counsellor cannot add enquiry for another centre');
+const nl = call(C, 'notes.add', { entity: 'enquiries', id: en1.data.id, kind: 'call', text: 'Called, interested in Dec batch', next_followup_date: '2026-12-24' });
+ok(nl.ok && nl.data.length === 1 && P.tables.Enquiries.find((e) => e.id === en1.data.id).next_followup_date === '2026-12-24', 'call note + next follow-up');
+ok(call(V, 'notes.add', { entity: 'enquiries', id: en1.data.id, text: 'x' }).error, 'viewer cannot add notes');
+const cv = call(M, 'enquiry.convert', { id: en1.data.id, project_id: prj.id, centre_id: shl.id });
+ok(cv.ok && cv.data.enquiry.stage === 'Converted' && cv.data.student.status === 'Registered' && /Converted from enquiry/.test(cv.data.student.notes), 'enquiry converted to student');
+ok(/Already converted/.test(call(M, 'enquiry.convert', { id: en1.data.id }).error.message), 'cannot convert twice');
+ok(call(M, 'entity.save', { entity: 'enquiries', record: { id: en1.data.id, notes: 'after convert' } }).ok, 'converted enquiry still editable (no false duplicate)');
+// Public form
+ok(call(null, 'public.enquiry', { name: 'Web Lead', phone: '9700000000' }).error.code === 'forbidden', 'public form off by default');
+call(A, 'settings.save', { values: { public_enquiry_enabled: 'yes' } });
+ok(call(null, 'public.enquiry', { name: 'Web Lead', phone: '9700000000', message: 'Interested' }).data.ok && P.tables.Enquiries.some((e) => e.name === 'Web Lead' && e.source === 'Website form'), 'public enquiry recorded');
+const before = P.tables.Enquiries.length;
+call(null, 'public.enquiry', { name: 'Bot', phone: '9700000009', website: 'spam.example' });
+call(null, 'public.enquiry', { name: 'Web Lead dup', phone: '9700000000' });
+ok(P.tables.Enquiries.length === before, 'honeypot and duplicate do not create records');
+ok(call(null, 'public.config', {}).data.enquiry_open === true, 'public config');
+// Tasks
+const dir = call(TA, 'users.directory', {}).data;
+ok(dir.length > 3 && !('email' in dir[0]), 'user directory without emails');
+const mgrId = dir.find((u) => u.name === 'Manager').id;
+const tk = call(TA, 'entity.save', { entity: 'tasks', record: { title: 'Collect missing EE cards', assignee_user_id: mgrId, due_date: '2026-12-01', priority: 'High', checklist: JSON.stringify([{ text: 'Asha', done: false }]) } });
+ok(tk.ok && tk.data.status === 'To do', 'trainer creates task for manager');
+ok(call(M, 'entity.list', { entity: 'tasks' }).data.some((t) => t.id === tk.data.id), 'assignee sees the task');
+ok(!call(C, 'entity.list', { entity: 'tasks' }).data.some((t) => t.id === tk.data.id), 'unrelated counsellor does not');
+ok(call(M, 'meta.get').data.counts.tasks_overdue === 1, 'overdue count for assignee');
+const done = call(M, 'entity.save', { entity: 'tasks', record: { id: tk.data.id, status: 'Done' } }).data;
+ok(done.completed_at && call(M, 'entity.save', { entity: 'tasks', record: { id: tk.data.id, status: 'In progress' } }).data.completed_at === '', 'completed_at set and cleared');
+ok(call(M, 'notes.add', { entity: 'tasks', id: tk.data.id, kind: 'comment', text: 'On it' }).ok, 'comment on task');
+ok(call(TA, 'entity.save', { entity: 'tasks', record: { title: 'x', status: 'Weird' } }).error.code === 'validation', 'bad task status');
+// Complaints
+const cp = call(TA, 'entity.save', { entity: 'complaints', record: { complainant_type: 'Student', complainant_name: 'Bina', batch_id: b1.data.id, category: 'Facility', description: 'Fan not working', priority: 'High' } });
+ok(cp.ok && /^CMP-\d{4}-0001$/.test(cp.data.ticket_no) && cp.data.status === 'Open' && cp.data.centre_id === shl.id, 'complaint ticket, centre from batch');
+ok((Date.parse(cp.data.due_date) - Date.parse(cp.data.created_at.slice(0, 10))) / 86400000 === 3, 'SLA due date (High = 3 days after filing)');
+ok(call(M, 'entity.list', { entity: 'complaints' }).data.length === 1, 'manager sees centre complaint');
+const sens = call(C, 'entity.save', { entity: 'complaints', record: { complainant_type: 'Student', batch_id: b1.data.id, category: 'Behaviour / harassment', description: 'Sensitive matter', is_anonymous: true, complainant_name: 'Hidden' } }).data;
+ok(sens.is_sensitive === true && sens.complainant_name === '', 'sensitive flagged, anonymous name cleared');
+ok(!call(M, 'entity.list', { entity: 'complaints' }).data.some((c) => c.id === sens.id), 'manager cannot see sensitive complaint');
+ok(call(A, 'entity.list', { entity: 'complaints' }).data.some((c) => c.id === sens.id), 'super admin sees it');
+ok(/resolution/.test(call(M, 'entity.save', { entity: 'complaints', record: { id: cp.data.id, status: 'Resolved' } }).error.message), 'resolve needs resolution');
+const rs = call(M, 'entity.save', { entity: 'complaints', record: { id: cp.data.id, status: 'Resolved', resolution: 'Fan replaced' } }).data;
+ok(rs.resolved_at && call(M, 'entity.save', { entity: 'complaints', record: { id: cp.data.id, status: 'Reopened' } }).data.resolved_at === '', 'resolve then reopen');
+ok(call(TB, 'entity.list', { entity: 'complaints' }).data.length === 0, 'other trainer sees none');
+const rpc = call(A, 'report.data', { batch_id: b1.data.id }).data.complaints;
+ok(rpc.length === 2 && rpc.some((c) => /withheld/.test(c.category)), 'Final Report lists complaints, sensitive one withheld');
+
 // Regression: Phase 0 rules still hold
 ok(/own account/.test(call(A, 'entity.setActive', { entity: 'users', id: meta.me.id, active: false }).error.message), 'cannot deactivate self');
 ok(call(V, 'entity.list', { entity: 'users' }).error.code === 'forbidden', 'viewer cannot list users');

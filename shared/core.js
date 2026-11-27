@@ -17,7 +17,7 @@
  *   P.lock(fn) → fn()
  * Keep this file free of `?.` / `??` (older Apps Script parsers) and of platform globals.
  */
-var CE_VERSION = '0.6.0';
+var CE_VERSION = '0.7.0';
 
 /* ====================================================================== */
 /* Schema                                                                 */
@@ -79,6 +79,15 @@ var CE_SCHEMA = {
     'other_deductions', 'deduction_notes', 'net', 'notes']),
   Allocations: ce_withCommon(['id', 'payment_id', 'bill_id', 'amount']),
   FinAdjustments: ce_withCommon(['id', 'project_id', 'bill_id', 'type', 'amount', 'date', 'reason']),
+  Enquiries: ce_withCommon(['id', 'name', 'phone', 'alt_phone', 'email', 'gender', 'dob', 'district', 'address', 'qualification',
+    'ee_reg_no', 'course_interest_id', 'centre_pref_id', 'project_id', 'source', 'referred_by', 'counsellor_user_id', 'stage',
+    'lost_reason', 'next_followup_date', 'notes', 'converted_student_id']),
+  Tasks: ce_withCommon(['id', 'title', 'description', 'assignee_user_id', 'centre_id', 'due_date', 'priority', 'status',
+    'related_type', 'related_id', 'checklist', 'completed_at']),
+  Complaints: ce_withCommon(['id', 'ticket_no', 'complainant_type', 'complainant_name', 'complainant_phone', 'student_id',
+    'batch_id', 'centre_id', 'category', 'description', 'priority', 'is_anonymous', 'is_sensitive', 'status',
+    'assigned_user_id', 'due_date', 'resolution', 'resolved_at', 'closed_at']),
+  Notes: ce_withCommon(['id', 'entity', 'record_id', 'kind', 'text']),
   AuditLog: ['id', 'at', 'user_email', 'action', 'entity', 'record_id', 'summary', 'changes']
 };
 
@@ -137,7 +146,7 @@ var CE_ROLE_DEFAULTS = {
   },
   trainer: {
     dashboard: 'V', students: 'V', courses: 'V', batches: 'V', attendance: 'VCE', daily_reports: 'VCE',
-    assessments: 'VCE', calendar: 'V', tasks: 'VE', complaints: 'VC', messaging: 'VC', feedback: 'V', inventory: 'VE'
+    assessments: 'VCE', calendar: 'V', tasks: 'VCE', complaints: 'VC', messaging: 'VC', feedback: 'V', inventory: 'VE'
   },
   accounts: {
     dashboard: 'V', students: 'V', batches: 'V', centres: 'V', projects: 'V', finance: 'VCEDX', inventory: 'VCEX',
@@ -188,12 +197,27 @@ var CE_ENTITIES = {
   batches: {
     tab: 'Batches', module: 'batches', prefix: 'BAT', required: ['project_id', 'course_id', 'centre_id', 'start_date'],
     scope: [{ field: 'centre_id', userField: 'centre_ids' }, { field: 'project_id', userField: 'project_ids' }]
+  },
+  enquiries: {
+    tab: 'Enquiries', module: 'enquiries', prefix: 'ENQ', required: ['name', 'phone'],
+    scope: [{ field: 'centre_pref_id', userField: 'centre_ids' }]
+  },
+  tasks: { tab: 'Tasks', module: 'tasks', prefix: 'TSK', required: ['title'] },
+  complaints: {
+    tab: 'Complaints', module: 'complaints', prefix: 'CMP', required: ['category', 'description'],
+    scope: [{ field: 'centre_id', userField: 'centre_ids' }]
   }
 };
 
+var CE_TASK_STATUSES = ['To do', 'In progress', 'Done', 'Cancelled'];
+var CE_PRIORITIES = ['Low', 'Normal', 'High', 'Urgent'];
+var CE_COMPLAINT_STATUSES = ['Open', 'Assigned', 'In progress', 'Resolved', 'Closed', 'Reopened'];
+var CE_COMPLAINT_SLA_DAYS = { Urgent: 1, High: 3, Normal: 7, Low: 14 };
+var CE_SENSITIVE_RE = /harass|behaviour|abuse|sexual|misconduct/i;
+
 var CE_EDITABLE_SETTINGS = ['org_name', 'org_tagline', 'org_address', 'org_phone', 'org_email', 'org_website',
   'org_pan', 'org_gstin', 'signatory_name', 'signatory_designation', 'attendance_min_pct', 'photos_min_per_day', 'session_hours',
-  'bill_prefix', 'bank_details'];
+  'bill_prefix', 'bank_details', 'public_enquiry_enabled'];
 
 /* ====================================================================== */
 /* Helpers                                                                */
@@ -343,6 +367,17 @@ function ce_trainerFor(P, user) {
 
 function ce_inScope(P, user, def, row) {
   if (user.role === 'super_admin') return true;
+  var isOwn = !row.created_by /* new record */ || String(row.created_by).toLowerCase() === String(user.email).toLowerCase();
+  if (def.tab === 'Tasks') {
+    if (isOwn || String(row.assignee_user_id) === String(user.id)) return true;
+    var mc = ce_ids(user.centre_ids);
+    return user.role === 'centre_manager' && !!row.centre_id && (!mc.length || mc.indexOf(String(row.centre_id)) !== -1);
+  }
+  if (def.tab === 'Complaints') {
+    var mineC = isOwn || String(row.assigned_user_id) === String(user.id);
+    if (ce_true(row.is_sensitive) || user.role === 'trainer') return mineC;
+    if (mineC) return true;
+  }
   var rules = def.scope || [];
   for (var i = 0; i < rules.length; i++) {
     var allowed = ce_ids(user[rules[i].userField]);
@@ -461,7 +496,7 @@ function ce_save(P, user, p) {
   }
 
   var hook = CE_HOOKS[p.entity];
-  if (hook && hook.validate) hook.validate(P, user, merged, current, isNew, data);
+  if (hook && hook.validate) hook.validate(P, user, merged, current, isNew, data, input);
 
   var stamp = ce_stamp(P, user.email);
   var saved;
@@ -629,6 +664,196 @@ var CE_HOOKS = {
     }
   }
 };
+
+/* ---------- 1f hooks: enquiries, tasks, complaints ---------- */
+function ce_enquiryStages(P) {
+  var l = ce_live(P.store.all('Lists')).filter(function (x) { return x.list_name === 'enquiry_stage'; })
+    .sort(function (a, c) { return Number(a.sort_order) - Number(c.sort_order); });
+  return l.map(function (x) { return { value: x.value, final: ce_true(x.is_final), success: ce_true(x.is_success), active: ce_true(x.active) }; });
+}
+
+CE_HOOKS.enquiries = {
+  validate: function (P, user, merged, current, isNew, data, input) {
+    if (data.phone !== undefined) { data.phone = ce_digits(data.phone); merged.phone = data.phone; }
+    if (String(merged.phone).replace(/\D/g, '').length < 10) throw ce_err('validation', 'Phone number should have at least 10 digits.');
+    var phoneChanged = isNew || String(current.phone).slice(-10) !== String(merged.phone).slice(-10);
+    var stages = ce_enquiryStages(P);
+    if (isNew && !merged.stage) { data.stage = (stages[0] || {}).value || 'New'; merged.stage = data.stage; }
+    var st = stages.filter(function (s) { return s.value === merged.stage; })[0];
+    if (stages.length && !st) throw ce_err('validation', 'Unknown stage "' + merged.stage + '".');
+    if (st && st.final && !st.success && !String(merged.lost_reason || '').trim()) throw ce_err('validation', 'Give a reason for “' + merged.stage + '”.');
+    if (merged.next_followup_date && isNaN(ce_dateToUTC(merged.next_followup_date))) throw ce_err('validation', 'Follow-up date is not valid.');
+    if (isNew && !merged.counsellor_user_id) data.counsellor_user_id = user.id;
+    if (phoneChanged) {
+      var key = String(merged.phone).slice(-10);
+      var dupE = ce_live(P.store.all('Enquiries')).filter(function (e) { return String(e.id) !== String(merged.id || '') && String(e.phone).slice(-10) === key; })[0];
+      var dupS = ce_live(P.store.all('Students')).filter(function (s) { return String(s.phone).slice(-10) === key; })[0];
+      if ((dupE || dupS) && !(input && input.allow_duplicate === true)) {
+        throw ce_err('duplicate', 'This phone number already belongs to ' + (dupS ? 'student ' + dupS.name + ' (' + dupS.id + ')' : 'enquiry ' + dupE.name + ' (' + dupE.id + ', ' + dupE.stage + ')') + '.');
+      }
+    }
+  }
+};
+
+CE_HOOKS.tasks = {
+  validate: function (P, user, merged, current, isNew, data) {
+    if (isNew) {
+      if (!merged.status) data.status = 'To do';
+      if (!merged.priority) data.priority = 'Normal';
+      if (!merged.assignee_user_id) data.assignee_user_id = user.id;
+    }
+    var status = data.status || merged.status, priority = data.priority || merged.priority;
+    if (CE_TASK_STATUSES.indexOf(status) === -1) throw ce_err('validation', 'Unknown task status.');
+    if (CE_PRIORITIES.indexOf(priority) === -1) throw ce_err('validation', 'Unknown priority.');
+    if (merged.due_date && isNaN(ce_dateToUTC(merged.due_date))) throw ce_err('validation', 'Due date is not valid.');
+    var assignee = ce_find(P, 'Users', data.assignee_user_id || merged.assignee_user_id);
+    if (!assignee || !ce_true(assignee.active)) throw ce_err('validation', 'Assign the task to an active user.');
+    if (merged.checklist && !Array.isArray(ce_json(merged.checklist, null))) throw ce_err('validation', 'Checklist is not valid.');
+    if (status === 'Done' && (!current || current.status !== 'Done')) data.completed_at = P.now();
+    if (status !== 'Done' && current && current.status === 'Done') data.completed_at = '';
+  }
+};
+
+CE_HOOKS.complaints = {
+  validate: function (P, user, merged, current, isNew, data) {
+    if (isNew) {
+      if (!merged.status) data.status = merged.assigned_user_id ? 'Assigned' : 'Open';
+      if (!merged.priority) data.priority = 'Normal';
+      var days = CE_COMPLAINT_SLA_DAYS[data.priority || merged.priority] || 7;
+      if (!merged.due_date) data.due_date = ce_utcToDate(ce_dateToUTC(ce_localToday(P)) + days * 86400000);
+    }
+    var m = function (k) { return data[k] !== undefined ? data[k] : merged[k]; };
+    if (CE_COMPLAINT_STATUSES.indexOf(m('status')) === -1) throw ce_err('validation', 'Unknown complaint status.');
+    if (CE_PRIORITIES.indexOf(m('priority')) === -1) throw ce_err('validation', 'Unknown priority.');
+    if (CE_SENSITIVE_RE.test(String(m('category')))) data.is_sensitive = true;
+    if (m('batch_id')) {
+      var b = ce_find(P, 'Batches', m('batch_id'));
+      if (!b) throw ce_err('validation', 'Batch not found.');
+      if (!m('centre_id')) data.centre_id = b.centre_id;
+    }
+    if (m('assigned_user_id') && !ce_find(P, 'Users', m('assigned_user_id'))) throw ce_err('validation', 'Assigned user not found.');
+    var was = current ? current.status : '';
+    var now = m('status');
+    if (now === 'Assigned' && !m('assigned_user_id')) throw ce_err('validation', 'Choose who the complaint is assigned to.');
+    if ((now === 'Resolved' || now === 'Closed') && !String(m('resolution') || '').trim()) throw ce_err('validation', 'Write the resolution before resolving or closing.');
+    if (now === 'Resolved' && was !== 'Resolved') data.resolved_at = P.now();
+    if (now === 'Closed' && was !== 'Closed') { data.closed_at = P.now(); if (!m('resolved_at')) data.resolved_at = P.now(); }
+    if (now === 'Reopened') { data.resolved_at = ''; data.closed_at = ''; }
+    if (current && ce_true(current.is_sensitive) && !ce_true(m('is_sensitive'))) data.is_sensitive = true; // never un-flag
+  },
+  beforeInsert: function (P, user, data) {
+    var year = ce_localToday(P).slice(0, 4);
+    var n = ce_live(P.store.all('Complaints')).filter(function (c) { return String(c.ticket_no).indexOf('CMP-' + year + '-') === 0; }).length + 1;
+    data.ticket_no = 'CMP-' + year + '-' + ce_pad(n, 4);
+    if (ce_true(data.is_anonymous)) { data.complainant_name = ''; data.complainant_phone = ''; }
+  }
+};
+
+/* ====================================================================== */
+/* Notes (calls, comments) on enquiries, tasks and complaints             */
+/* ====================================================================== */
+var CE_NOTE_ENTITIES = { enquiries: 'Enquiries', tasks: 'Tasks', complaints: 'Complaints' };
+
+function ce_noteTarget(P, user, entity, id) {
+  if (!CE_NOTE_ENTITIES[entity]) throw ce_err('bad_request', 'Notes are not available here.');
+  var def = CE_ENTITIES[entity];
+  ce_require(P, user, def.module, 'view');
+  var row = ce_find(P, def.tab, id);
+  if (!row || !ce_inScope(P, user, def, row)) throw ce_err('not_found', 'Record not found.');
+  return row;
+}
+
+function ce_notesList(P, user, p) {
+  ce_noteTarget(P, user, p.entity, p.id);
+  return ce_live(P.store.all('Notes')).filter(function (n) { return n.entity === p.entity && String(n.record_id) === String(p.id); })
+    .sort(function (a, c) { return String(c.created_at).localeCompare(String(a.created_at)); }).map(ce_clean);
+}
+
+/** p: { entity, id, kind: note|call|whatsapp|visit|comment, text } */
+function ce_notesAdd(P, user, p) {
+  if (user.role === 'viewer') throw ce_err('forbidden', 'View-only accounts cannot add notes.');
+  var row = ce_noteTarget(P, user, p.entity, p.id);
+  var text = String(p.text || '').trim();
+  if (!text) throw ce_err('validation', 'Write something first.');
+  var n = { id: P.store.nextId('NTE'), entity: p.entity, record_id: row.id, kind: ['note', 'call', 'whatsapp', 'visit', 'comment'].indexOf(p.kind) !== -1 ? p.kind : 'note', text: text.slice(0, 5000) };
+  var st = ce_stamp(P, user.email); Object.keys(st).forEach(function (k) { n[k] = st[k]; });
+  P.store.insert('Notes', n);
+  if (p.entity === 'enquiries' && p.next_followup_date !== undefined) {
+    if (p.next_followup_date && isNaN(ce_dateToUTC(p.next_followup_date))) throw ce_err('validation', 'Follow-up date is not valid.');
+    P.store.update('Enquiries', row, { next_followup_date: p.next_followup_date, updated_at: P.now(), updated_by: user.email });
+  }
+  return ce_notesList(P, user, { entity: p.entity, id: row.id });
+}
+
+/** Turns an enquiry into a registered student. p: { id, project_id, centre_id } */
+function ce_enquiryConvert(P, user, p) {
+  ce_require(P, user, 'enquiries', 'edit');
+  var e = ce_find(P, 'Enquiries', p.id);
+  if (!e || !ce_inScope(P, user, CE_ENTITIES.enquiries, e)) throw ce_err('not_found', 'Enquiry not found.');
+  if (e.converted_student_id) throw ce_err('validation', 'Already converted to student ' + e.converted_student_id + '.');
+  var success = ce_enquiryStages(P).filter(function (s) { return s.final && s.success; })[0];
+  var stu = ce_save(P, user, { entity: 'students', record: {
+    name: e.name, phone: e.phone, alt_phone: e.alt_phone, email: e.email, gender: e.gender, dob: e.dob, district: e.district, address: e.address,
+    qualification: e.qualification, ee_reg_no: e.ee_reg_no, project_id: p.project_id || e.project_id, centre_id: p.centre_id || e.centre_pref_id,
+    ee_centre_id: p.centre_id || e.centre_pref_id, notes: 'Converted from enquiry ' + e.id + (e.source ? ' (source: ' + e.source + ')' : '')
+  } });
+  P.store.update('Enquiries', e, { converted_student_id: stu.id, stage: success ? success.value : e.stage, updated_at: P.now(), updated_by: user.email });
+  ce_audit(P, user.email, 'convert', 'enquiries', e.id, e.name + ' converted to student ' + stu.id);
+  return { student: stu, enquiry: ce_clean(ce_find(P, 'Enquiries', e.id)) };
+}
+
+/** Public website form (no sign-in). Off unless Settings → public_enquiry_enabled = yes. */
+function ce_publicEnquiry(P, p) {
+  var s = ce_settingsMap(P);
+  if (String(s.public_enquiry_enabled || '').toLowerCase() !== 'yes') throw ce_err('forbidden', 'Online enquiries are not open right now.');
+  if (p.website) return { ok: true }; // honeypot: bots fill hidden fields
+  var name = String(p.name || '').trim().slice(0, 120), phone = ce_digits(p.phone);
+  if (!name || phone.replace(/\D/g, '').length < 10) throw ce_err('validation', 'Please give your name and a 10-digit mobile number.');
+  var recent = ce_live(P.store.all('Enquiries')).filter(function (e) { return e.created_by === 'public-form' && Date.parse(P.now()) - Date.parse(e.created_at) < 3600000; }).length;
+  if (recent > 60) throw ce_err('busy', 'Too many enquiries right now. Please try again later.');
+  var key = phone.slice(-10);
+  var dup = ce_live(P.store.all('Enquiries')).some(function (e) { return String(e.phone).slice(-10) === key; }) || ce_live(P.store.all('Students')).some(function (x) { return String(x.phone).slice(-10) === key; });
+  if (!dup) {
+    var stages = ce_enquiryStages(P);
+    var row = {
+      id: P.store.nextId('ENQ'), name: name, phone: phone, alt_phone: '', email: String(p.email || '').trim().slice(0, 120), gender: '', dob: '',
+      district: String(p.district || '').trim().slice(0, 80), address: '', qualification: String(p.qualification || '').trim().slice(0, 80), ee_reg_no: String(p.ee_reg_no || '').trim().slice(0, 60),
+      course_interest_id: '', centre_pref_id: '', project_id: '', source: 'Website form', referred_by: '', counsellor_user_id: '',
+      stage: (stages[0] || {}).value || 'New', lost_reason: '', next_followup_date: ce_localToday(P), notes: String(p.message || '').trim().slice(0, 1000), converted_student_id: ''
+    };
+    var st = ce_stamp(P, 'public-form'); Object.keys(st).forEach(function (k) { row[k] = st[k]; });
+    P.store.insert('Enquiries', row);
+    ce_audit(P, 'public-form', 'create', 'enquiries', row.id, 'Online enquiry: ' + name);
+  }
+  return { ok: true, message: 'Thank you! Our team will call you soon.' };
+}
+
+/** Counts shown on the dashboard and as menu badges. */
+function ce_myCounts(P, user) {
+  var today = ce_localToday(P);
+  var out = { tasks_overdue: 0, tasks_today: 0, complaints_open: 0, complaints_overdue: 0, followups_due: 0 };
+  if (ce_can(P, user, 'tasks', 'view')) {
+    ce_live(P.store.all('Tasks')).forEach(function (t) {
+      if (String(t.assignee_user_id) !== String(user.id) || t.status === 'Done' || t.status === 'Cancelled' || !t.due_date) return;
+      if (t.due_date < today) out.tasks_overdue++; else if (t.due_date === today) out.tasks_today++;
+    });
+  }
+  if (ce_can(P, user, 'complaints', 'view')) {
+    ce_live(P.store.all('Complaints')).forEach(function (c) {
+      if (['Resolved', 'Closed'].indexOf(c.status) !== -1 || !ce_inScope(P, user, CE_ENTITIES.complaints, c)) return;
+      out.complaints_open++;
+      if (c.due_date && c.due_date < today) out.complaints_overdue++;
+    });
+  }
+  if (ce_can(P, user, 'enquiries', 'view')) {
+    var finals = ce_enquiryStages(P).filter(function (s) { return s.final; }).map(function (s) { return s.value; });
+    ce_live(P.store.all('Enquiries')).forEach(function (e) {
+      if (finals.indexOf(e.stage) !== -1 || !e.next_followup_date || e.next_followup_date > today) return;
+      if (String(e.counsellor_user_id) === String(user.id) || ['super_admin', 'centre_manager'].indexOf(user.role) !== -1) out.followups_due++;
+    });
+  }
+  return out;
+}
 
 /* ====================================================================== */
 /* Batches: enrolment and schedule                                        */
@@ -1551,6 +1776,11 @@ function ce_reportData(P, user, p) {
     reports: ce_live(P.store.all('Reports')).filter(function (r) { return String(r.batch_id) === String(b.id); })
       .sort(function (a, c) { return Number(c.version) - Number(a.version); }).map(ce_clean)
   };
+  // Complaints linked to this batch (sensitive ones are summarised without details).
+  data.complaints = ce_live(P.store.all('Complaints')).filter(function (c) { return String(c.batch_id) === String(b.id); }).map(function (c) {
+    var sens = ce_true(c.is_sensitive);
+    return { ticket_no: c.ticket_no, date: String(c.created_at).slice(0, 10), category: sens ? 'Sensitive (details withheld)' : c.category, status: c.status, resolution: sens ? (c.resolution ? 'Resolved as per policy' : '') : c.resolution, resolved_at: c.resolved_at };
+  });
   // Bills that include this batch (for the report's billing reference).
   var activeBills = {};
   ce_live(P.store.all('Bills')).forEach(function (x) { if (CE_ACTIVE_BILL.indexOf(x.status) !== -1) activeBills[x.id] = x; });
@@ -2272,7 +2502,10 @@ function ce_meta(P, user) {
     courses: ce_live(P.store.all('Courses')).map(function (r) { return { id: r.id, code: r.code, name: r.name, duration_days: r.duration_days, active: ce_true(r.active) }; }),
     trainers: ce_live(P.store.all('Trainers')).map(function (r) { return { id: r.id, name: r.name, user_id: r.user_id, centre_ids: r.centre_ids, active: ce_true(r.active) }; }),
     student_statuses: CE_STUDENT_STATUSES,
-    batch_statuses: CE_BATCH_STATUSES
+    batch_statuses: CE_BATCH_STATUSES,
+    task_statuses: CE_TASK_STATUSES, priorities: CE_PRIORITIES, complaint_statuses: CE_COMPLAINT_STATUSES,
+    enquiry_stages: ce_enquiryStages(P).filter(function (s) { return s.active; }),
+    counts: ce_myCounts(P, user)
   };
 }
 
@@ -2284,6 +2517,8 @@ function ce_route(P, req) {
   var p = req.payload || {};
   if (a === 'ping') return { version: CE_VERSION, time: P.now() };
   if (a === 'auth.login') return ce_login(P, p);
+  if (a === 'public.enquiry') return P.lock(function () { return ce_publicEnquiry(P, p); });
+  if (a === 'public.config') return { enquiry_open: String(ce_settingsMap(P).public_enquiry_enabled || '').toLowerCase() === 'yes', org: ce_settingsMap(P).org_name };
   var user = ce_sessionUser(P, req.token);
   var locked = function (fn) { return P.lock(fn); };
   switch (a) {
@@ -2329,6 +2564,12 @@ function ce_route(P, req) {
     case 'report.file': return locked(function () { return ce_reportFile(P, user, p); });
     case 'report.submitted': return locked(function () { return ce_reportSubmitted(P, user, p); });
     case 'report.download': return ce_reportDownload(P, user, p);
+    case 'notes.list': return ce_notesList(P, user, p);
+    case 'notes.add': return locked(function () { return ce_notesAdd(P, user, p); });
+    case 'enquiry.convert': return locked(function () { return ce_enquiryConvert(P, user, p); });
+    case 'counts.mine': return ce_myCounts(P, user);
+    case 'users.directory': // names of active users for assignment pickers (no emails or roles)
+      return ce_live(P.store.all('Users')).filter(function (u) { return ce_true(u.active); }).map(function (u) { return { id: u.id, name: u.name, role: u.role }; });
     case 'finance.overview': return ce_finOverview(P, user, p);
     case 'finance.sanction': return locked(function () { return ce_finSanction(P, user, p); });
     case 'finance.budget': return locked(function () { return ce_finBudget(P, user, p); });

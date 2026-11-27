@@ -128,7 +128,10 @@ export function renderReport(d, opts = {}) {
     (flagged.length ? `<p class="sub">Follow-ups with continuing participants</p>` + table(['Name', 'Follow-ups'], flagged.map((p) => `<tr><td>${esc(p.name)}</td><td>${p.followups.map((f) => `${dt(f.date)} · ${esc(f.mode)}: ${esc(f.outcome)}`).join('<br>')}</td></tr>`)) : '')));
 
   sections.push(sec('Participant feedback', d.notes.feedback_summary ? `<p>${nl(d.notes.feedback_summary)}</p>` : '<p class="muted">No feedback summary recorded.</p>'));
-  sections.push(sec('Complaints & grievances', d.notes.complaints_summary ? `<p>${nl(d.notes.complaints_summary)}</p>` : '<p>No complaints or grievances were raised during this batch.</p>'));
+  const cmp = d.complaints || [];
+  sections.push(sec('Complaints & grievances',
+    (cmp.length ? table(['Ticket', 'Date', 'Category', 'Status', 'Resolution'], cmp.map((c) => `<tr><td>${esc(c.ticket_no)}</td><td>${dt(c.date)}</td><td>${esc(c.category)}</td><td>${esc(c.status)}</td><td>${esc(c.resolution)}${c.resolved_at ? `<br><span class="muted">${dtm(c.resolved_at)}</span>` : ''}</td></tr>`)) : '') +
+    (d.notes.complaints_summary ? `<p>${nl(d.notes.complaints_summary)}</p>` : cmp.length ? '' : '<p>No complaints or grievances were raised during this batch.</p>')));
   sections.push(sec('Outcomes, observations & recommendations', kv([
     ['Outcomes & observations', nl(d.notes.observations) || '<span class="muted">Not written</span>'],
     ['Challenges & how they were handled', nl(d.notes.challenges)],

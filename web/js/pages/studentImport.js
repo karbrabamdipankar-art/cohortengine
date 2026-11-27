@@ -1,8 +1,8 @@
 // Import students from a CSV file or cells pasted from Excel / Google Sheets.
 // Steps: 1) choose project/centre + load data, 2) match columns, 3) check (dry run), 4) import.
-import { h, clear, openPanel, toast, spinner } from '../ui.js?v=0.6.0';
-import { api } from '../api.js?v=0.6.0';
-import { state, centreOptions, projectOptions } from '../state.js?v=0.6.0';
+import { h, clear, openPanel, toast, spinner } from '../ui.js?v=0.7.0';
+import { api } from '../api.js?v=0.7.0';
+import { state, centreOptions, projectOptions } from '../state.js?v=0.7.0';
 
 const FIELDS = [
   ['', '— ignore —'], ['name', 'Full name'], ['phone', 'Mobile'], ['ee_reg_no', 'Exchange registration no.'], ['gender', 'Gender'],
