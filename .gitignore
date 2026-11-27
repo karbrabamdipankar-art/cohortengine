@@ -16,3 +16,6 @@ Thumbs.db
 .env
 .clasp.json
 .clasprc.json
+
+# Generated Apps Script bundle
+/build/
