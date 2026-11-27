@@ -1,11 +1,11 @@
 // Attendance & daily training: day board (#/attendance) and the day screen (#/attendance/<sessionId>)
 // with trainer check-in, one-tap attendance, stamped class photos and the daily report.
-import { h, clear, pill, fmtDate, fmtDateTime, toast, confirmDialog, spinner, emptyState } from '../ui.js';
-import { icon } from '../icons.js';
-import { api } from '../api.js';
-import { state, centreCode, me } from '../state.js';
-import { setTopTabs } from '../shell.js';
-import { getPosition, processPhoto, stampLines } from '../photo.js';
+import { h, clear, pill, fmtDate, fmtDateTime, toast, confirmDialog, spinner, emptyState } from '../ui.js?v=0.4.0';
+import { icon } from '../icons.js?v=0.4.0';
+import { api } from '../api.js?v=0.4.0';
+import { state, centreCode, me } from '../state.js?v=0.4.0';
+import { setTopTabs } from '../shell.js?v=0.4.0';
+import { getPosition, processPhoto, stampLines } from '../photo.js?v=0.4.0';
 
 export const MODULE = 'attendance';
 const LABEL = { P: 'Present', A: 'Absent', L: 'Late' };

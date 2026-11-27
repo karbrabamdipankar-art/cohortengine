@@ -1,5 +1,5 @@
 // Form builder: sections of fields → DOM, with get/validate.
-import { h, isTrue } from './ui.js';
+import { h, isTrue } from './ui.js?v=0.4.0';
 
 /**
  * sections: [{ title, note?, fields: [field] }]

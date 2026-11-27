@@ -1,8 +1,8 @@
 // Centres (Employment Exchanges, own centres, venues).
-import { h, pill, isTrue } from '../ui.js';
-import { icon } from '../icons.js';
-import { mountList, activeToggle } from '../listPage.js';
-import { listOptions } from '../state.js';
+import { h, pill, isTrue } from '../ui.js?v=0.4.0';
+import { icon } from '../icons.js?v=0.4.0';
+import { mountList, activeToggle } from '../listPage.js?v=0.4.0';
+import { listOptions } from '../state.js?v=0.4.0';
 
 export const MODULE = 'centres';
 const isActive = (r) => isTrue(r.active);

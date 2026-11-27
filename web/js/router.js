@@ -1,20 +1,20 @@
 // Hash router: #/page/arg1/arg2. A page module exports mount(view, args) → { update?(args) }.
-import { clear, closePanel, h } from './ui.js';
-import { setActiveNav, setTopTabs } from './shell.js';
-import { can } from './state.js';
-import * as dashboard from './pages/dashboard.js';
-import * as projects from './pages/projects.js';
-import * as centres from './pages/centres.js';
-import * as users from './pages/users.js';
-import * as settings from './pages/settings.js';
-import * as audit from './pages/audit.js';
-import * as soon from './pages/soon.js';
-import * as students from './pages/students.js';
-import * as courses from './pages/courses.js';
-import * as batches from './pages/batches.js';
-import * as trainers from './pages/trainers.js';
-import * as attendance from './pages/attendance.js';
-import * as inventory from './pages/inventory.js';
+import { clear, closePanel, h } from './ui.js?v=0.4.0';
+import { setActiveNav, setTopTabs } from './shell.js?v=0.4.0';
+import { can } from './state.js?v=0.4.0';
+import * as dashboard from './pages/dashboard.js?v=0.4.0';
+import * as projects from './pages/projects.js?v=0.4.0';
+import * as centres from './pages/centres.js?v=0.4.0';
+import * as users from './pages/users.js?v=0.4.0';
+import * as settings from './pages/settings.js?v=0.4.0';
+import * as audit from './pages/audit.js?v=0.4.0';
+import * as soon from './pages/soon.js?v=0.4.0';
+import * as students from './pages/students.js?v=0.4.0';
+import * as courses from './pages/courses.js?v=0.4.0';
+import * as batches from './pages/batches.js?v=0.4.0';
+import * as trainers from './pages/trainers.js?v=0.4.0';
+import * as attendance from './pages/attendance.js?v=0.4.0';
+import * as inventory from './pages/inventory.js?v=0.4.0';
 
 const PAGES = { dashboard, projects, centres, users, settings, audit, students, courses, batches, trainers, attendance, inventory, m: soon };
 let view = null;

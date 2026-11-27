@@ -1,9 +1,9 @@
 // Dashboard: KPIs, project targets per centre, getting-started checklist, build roadmap.
-import { h, clear, fmtNum, fmtMoney, fmtDate, pill, spinner } from '../ui.js';
-import { icon } from '../icons.js';
-import { api, DEMO } from '../api.js';
-import { state, can, me, setting } from '../state.js';
-import { parseTargets } from './projects.js';
+import { h, clear, fmtNum, fmtMoney, fmtDate, pill, spinner } from '../ui.js?v=0.4.0';
+import { icon } from '../icons.js?v=0.4.0';
+import { api, DEMO } from '../api.js?v=0.4.0';
+import { state, can, me, setting } from '../state.js?v=0.4.0';
+import { parseTargets } from './projects.js?v=0.4.0';
 
 export const MODULE = 'dashboard';
 

@@ -1,9 +1,9 @@
 // Kits & inventory: stock per centre, receive deliveries, adjustments, movement history.
-import { h, clear, pill, fmtDate, toast, openPanel, spinner, emptyState } from '../ui.js';
-import { icon } from '../icons.js';
-import { api } from '../api.js';
-import { state, can, centreCode, centreOptions } from '../state.js';
-import { buildForm } from '../form.js';
+import { h, clear, pill, fmtDate, toast, openPanel, spinner, emptyState } from '../ui.js?v=0.4.0';
+import { icon } from '../icons.js?v=0.4.0';
+import { api } from '../api.js?v=0.4.0';
+import { state, can, centreCode, centreOptions } from '../state.js?v=0.4.0';
+import { buildForm } from '../form.js?v=0.4.0';
 
 export const MODULE = 'inventory';
 const TYPE_PILL = { received: 'green', issued: 'blue', adjustment: 'orange' };

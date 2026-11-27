@@ -1,10 +1,10 @@
 // Batch tabs for phase 1c: Kits, Results (external tests/courses), Follow-ups & placement support.
-import { h, clear, pill, fmtDate, toast, confirmDialog, formDialog, spinner, emptyState } from '../ui.js';
-import { icon } from '../icons.js';
-import { api } from '../api.js';
-import { can } from '../state.js';
-import { signatureDialog } from '../signature.js';
-import { parseTable } from './studentImport.js';
+import { h, clear, pill, fmtDate, toast, confirmDialog, formDialog, spinner, emptyState } from '../ui.js?v=0.4.0';
+import { icon } from '../icons.js?v=0.4.0';
+import { api } from '../api.js?v=0.4.0';
+import { can } from '../state.js?v=0.4.0';
+import { signatureDialog } from '../signature.js?v=0.4.0';
+import { parseTable } from './studentImport.js?v=0.4.0';
 
 const today = () => new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
 const loading = (body, text) => clear(body).append(h('div', { style: { padding: '20px' } }, spinner(), ' ' + text));
