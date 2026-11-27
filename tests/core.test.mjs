@@ -170,6 +170,53 @@ ok(/training day itself/.test(call(TA, 'checkin', { session_id: sid }).error.mes
 const reg = call(A, 'batch.register', { batch_id: b1.data.id }).data;
 ok(reg.sessions.length === 14 && reg.students.every((r) => r.pct === 100) && reg.min_pct === 80, 'register: everyone 100% after correction');
 
+// ---------- 1c: kits, stock, external results, support, follow-ups ----------
+const kb = call(TA, 'kit.batch', { batch_id: b1.data.id }).data;
+ok(kb.kit.length === 9 && kb.students.length === 3 && kb.can_issue && kb.stock.every((s) => s.balance === 0), 'kit view: 9 items, no stock yet');
+const noStock = call(TA, 'kit.issue', { batch_id: b1.data.id, student_ids: [s1.data.id] });
+ok(noStock.error.code === 'stock' && /Bookmark \(have 0, need 2\)/.test(noStock.error.message), 'issue blocked without stock');
+ok(call(TA, 'stock.move', { centre_id: shl.id, items: [{ name: 'Pen', qty: 5 }] }).error.code === 'forbidden', 'trainer cannot receive stock');
+const kitNames = kb.kit.map((k) => k.name);
+const recv = call(M, 'stock.move', { centre_id: shl.id, type: 'received', items: kitNames.map((n) => ({ name: n, qty: 40 })), note: 'Delivery 1' });
+ok(recv.ok && recv.data.balances.find((b) => b.item === 'Bookmark').balance === 40, 'manager receives stock');
+ok(call(M, 'stock.move', { centre_id: tur.id, items: [{ name: 'Pen', qty: 1 }] }).error.code === 'validation', 'manager cannot stock another centre');
+ok(/Explain/.test(call(M, 'stock.move', { centre_id: shl.id, type: 'adjustment', items: [{ name: 'Pen', qty: -1 }] }).error.message), 'adjustment needs note');
+ok(/Signature missing/.test(call(TA, 'kit.issue', { batch_id: b1.data.id, student_ids: [s1.data.id], ack_type: 'signature' }).error.message), 'signature required when chosen');
+const sig = call(TA, 'kit.issue', { batch_id: b1.data.id, student_ids: [s1.data.id], ack_type: 'signature', ack_data: 'data:image/png;base64,AAAA' }).data;
+ok(sig.students.find((s) => s.student_id === s1.data.id).kit.status === 'issued' && sig.stock.find((s) => s.name === 'Bookmark').balance === 38, 'kit issued with signature, stock reduced');
+ok(/already received/.test(call(TA, 'kit.issue', { batch_id: b1.data.id, student_ids: [s1.data.id] }).error.message), 'no double issue');
+ok(/one student/.test(call(TA, 'kit.issue', { batch_id: b1.data.id, student_ids: [s2.id, s3.id], ack_type: 'signature', ack_data: 'data:image/png;base64,A' }).error.message), 'signature is per student');
+call(TA, 'kit.issue', { batch_id: b1.data.id, student_ids: [s2.id] });
+const ni = call(TA, 'kit.notIssued', { batch_id: b1.data.id, student_id: s3.id, reason: 'Dropped out before kit day' }).data;
+ok(ni.students.find((s) => s.student_id === s3.id).kit.status === 'not_issued', 'not-issued reason recorded');
+ok(call(TB, 'kit.batch', { batch_id: b1.data.id }).error.code === 'not_found', 'other trainer cannot see kits');
+
+const ext = call(A, 'external.batch', { batch_id: b1.data.id }).data;
+ok(ext.items.length === 2 && ext.items[0].name === 'Job Affinity Test' && ext.items[1].kind === 'course', 'external items from course');
+ok(call(A, 'external.save', { batch_id: b1.data.id, student_id: s1.data.id, kind: 'assessment', name: 'Unknown Test', status: 'Taken' }).error.code === 'validation', 'unknown external rejected');
+ok(call(A, 'external.save', { batch_id: b1.data.id, student_id: s1.data.id, kind: 'assessment', name: 'Job Affinity Test', status: 'Passed' }).error.code === 'validation', 'bad status rejected');
+const imp1 = call(A, 'external.import', { batch_id: b1.data.id, kind: 'assessment', name: 'Job Affinity Test', rows: [
+  { phone: '9876543210', score: '72', result: 'Suitable', recommendation: 'Customer service' },
+  { ee_reg_no: 'nope', name: 'Nobody' },
+  { name: 'bina', score: '65' },
+  { name: 'Bina', score: '66' },
+  { student_id: s3.id, status: 'Maybe' }
+] }).data;
+ok(imp1.matched.length === 2 && imp1.unmatched.length === 1 && imp1.duplicates.length === 1 && imp1.errors.length === 1, 'import dry run report');
+ok(!P.tables.ExternalResults.length, 'dry run saves nothing');
+call(A, 'external.import', { batch_id: b1.data.id, kind: 'assessment', name: 'Job Affinity Test', rows: [{ phone: '9876543210', score: '72', result: 'Suitable' }], commit: true });
+call(A, 'external.import', { batch_id: b1.data.id, kind: 'course', name: 'UNICEF Digital Productivity', rows: [{ name: 'Asha', completed: 'Yes', certificate_ref: 'UN-1' }], commit: true });
+const ext2 = call(TA, 'external.batch', { batch_id: b1.data.id }).data.students.find((s) => s.student_id === s1.data.id).results;
+ok(ext2['assessment|Job Affinity Test'].score === '72' && ext2['course|UNICEF Digital Productivity'].status === 'Completed', 'imported results visible to trainer');
+ok(call(TA, 'external.save', { batch_id: b1.data.id, student_id: s2.id, kind: 'assessment', name: 'Job Affinity Test', status: 'Not taken', reason: 'Absent on test day' }).ok, 'trainer records not-taken reason');
+
+const pl = call(A, 'people.log', { batch_id: b1.data.id }).data;
+ok(pl.students.find((s) => s.student_id === s3.id).needs_followup, 'dropped student needs follow-up');
+ok(call(TA, 'support.add', { batch_id: b1.data.id, student_id: s1.data.id, type: 'Job referral' }).error.code === 'forbidden', 'trainer cannot log placement support');
+ok(call(M, 'support.add', { batch_id: b1.data.id, student_id: s1.data.id, type: 'Job referral', employer: 'ABC Ltd', details: 'Front desk role' }).data.students.find((s) => s.student_id === s1.data.id).support.length === 1, 'manager logs support');
+ok(/outcome/.test(call(TA, 'followup.add', { batch_id: b1.data.id, student_id: s3.id, mode: 'Phone call' }).error.message), 'follow-up needs outcome');
+ok(call(TA, 'followup.add', { batch_id: b1.data.id, student_id: s3.id, mode: 'Phone call', outcome: 'Got a job, will not return' }).data.students.find((s) => s.student_id === s3.id).followups.length === 1, 'trainer logs follow-up');
+
 // Regression: Phase 0 rules still hold
 ok(/own account/.test(call(A, 'entity.setActive', { entity: 'users', id: meta.me.id, active: false }).error.message), 'cannot deactivate self');
 ok(call(V, 'entity.list', { entity: 'users' }).error.code === 'forbidden', 'viewer cannot list users');

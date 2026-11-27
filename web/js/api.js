@@ -72,5 +72,16 @@ export const api = {
   photoUpload: (payload) => call('photo.upload', payload),
   photoGet: (photo_id) => call('photo.get', { photo_id }),
   photoDelete: (photo_id) => call('photo.delete', { photo_id }),
-  batchRegister: (batch_id) => call('batch.register', { batch_id })
+  batchRegister: (batch_id) => call('batch.register', { batch_id }),
+  kitBatch: (batch_id) => call('kit.batch', { batch_id }),
+  kitIssue: (payload) => call('kit.issue', payload),
+  kitNotIssued: (payload) => call('kit.notIssued', payload),
+  stockList: (centre_id) => call('stock.list', { centre_id }),
+  stockMove: (payload) => call('stock.move', payload),
+  externalBatch: (batch_id) => call('external.batch', { batch_id }),
+  externalSave: (payload) => call('external.save', payload),
+  externalImport: (payload) => call('external.import', payload),
+  peopleLog: (batch_id) => call('people.log', { batch_id }),
+  supportAdd: (payload) => call('support.add', payload),
+  followupAdd: (payload) => call('followup.add', payload)
 };

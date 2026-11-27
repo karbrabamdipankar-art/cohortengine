@@ -4,7 +4,8 @@ import { icon } from '../icons.js';
 import { mountList } from '../listPage.js';
 import { api } from '../api.js';
 import { buildForm } from '../form.js';
-import { state, can, listOptions, centreCode, centreOptions, projectOptions, courseOptions, trainerOptions, trainerName, courseName, projectName } from '../state.js';
+import { state, can, listOptions, centreCode, centreOptions, projectOptions, courseOptions, trainerOptions, trainerName, courseName } from '../state.js';
+import { kitsTab, resultsTab, peopleTab } from './batchOutcomes.js';
 
 export const MODULE = 'batches';
 const STATUS_PILL = { Planned: 'grey', Enrolling: 'blue', Running: 'purple', Completed: 'green', Closed: 'green', Cancelled: 'red' };
@@ -118,6 +119,11 @@ function openBatch(record, ctx) {
       ['schedule', `Schedule (${data.sessions.length} days)`]
     ];
     if (can('attendance') && data.sessions.length) tabs.push(['register', 'Attendance register']);
+    if (data.students.length) {
+      if (can('inventory')) tabs.push(['kits', 'Kits']);
+      if (can('assessments')) tabs.push(['results', 'Results']);
+      tabs.push(['people', 'Follow-ups & support']);
+    }
     const bar = h('div', { class: 'ptabs' }, tabs.map(([k, l]) => h('button', { class: 'ptab' + (tab === k ? ' active' : ''), onclick: () => { tab = k; render(); } }, l)));
     const body = h('div');
     panel.setBody(h('div', null, bar, body));
@@ -126,6 +132,9 @@ function openBatch(record, ctx) {
     if (tab === 'students') students(body);
     if (tab === 'schedule') schedule(body);
     if (tab === 'register') register(body);
+    if (tab === 'kits') kitsTab(body, b.id);
+    if (tab === 'results') resultsTab(body, b.id);
+    if (tab === 'people') peopleTab(body, b.id);
   }
 
   /* ---------- Attendance register ---------- */

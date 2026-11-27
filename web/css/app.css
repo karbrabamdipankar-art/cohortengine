@@ -360,6 +360,14 @@ table.grid { width: 100%; border-collapse: collapse; }
 .low { color: #c21b16; font-weight: 700; }
 @media (max-width: 767px) { .seg-btn { width: 42px; height: 40px; } .session-cards { grid-template-columns: 1fr; } }
 
+/* ---------- Kits, results, follow-ups ---------- */
+.sig-pad { width: 100%; height: auto; border: 2px dashed var(--line-2); border-radius: 10px; background: #fff; touch-action: none; cursor: crosshair; display: block; margin-bottom: 8px; }
+.sig-img { height: 34px; border: 1px solid var(--line); border-radius: 6px; background: #fff; vertical-align: middle; }
+.stock-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.mini-log { font-size: 12px; color: var(--text-2); margin-top: 4px; }
+.mini-log div { padding: 2px 0; }
+.row-check { width: 16px; height: 16px; accent-color: var(--blue); }
+
 /* ---------- Misc ---------- */
 .soon-card { max-width: 720px; padding: 34px 32px; text-align: center; margin: 20px auto; }
 .soon-card .big-ic { width: 72px; height: 72px; border-radius: 20px; display: grid; place-items: center; margin: 0 auto 14px; background: var(--blue-soft); color: var(--primary-dark); }

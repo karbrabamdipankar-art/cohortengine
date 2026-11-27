@@ -7,7 +7,7 @@ import { DEMO } from './api.js';
 /** Modules that have a real page in this build. Everything else shows "coming soon". */
 export const BUILT = {
   dashboard: '#/dashboard', students: '#/students', courses: '#/courses', batches: '#/batches', trainers: '#/trainers',
-  attendance: '#/attendance', daily_reports: '#/attendance',
+  attendance: '#/attendance', daily_reports: '#/attendance', inventory: '#/inventory',
   projects: '#/projects', centres: '#/centres', users: '#/users', settings: '#/settings', audit: '#/audit'
 };
 

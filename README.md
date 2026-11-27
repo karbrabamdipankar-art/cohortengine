@@ -10,6 +10,8 @@ Training management platform for **The Beginners**: students, batches, trainers,
 
 - **Phase 0 (foundation):** Google sign-in, roles & permissions, users (activate/deactivate, view-only accounts), centres, projects, settings, dropdown lists, audit log, nightly backups.
 - **Phase 1a:** courses (units, kit, certificate issuer), trainers, students (encrypted ID/bank numbers, import of referral lists with duplicate checks), batches (enrol students, drop-outs, generated day-by-day schedule, holidays).
+- **Phase 1b:** day board, trainer check-in/out with distance, one-tap attendance, stamped class photos to Drive, daily reports, attendance register.
+- **Phase 1c:** kit issue with signature or tick and per-centre stock, external test/course results (manual or import), placement support log, follow-ups for absentees and drop-outs.
 
 Other modules show as "coming soon" in the menu.
 

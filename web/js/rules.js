@@ -20,7 +20,6 @@ export const MODULE_INFO = {
   feedback: 'Mid- and end-of-course feedback forms with summaries per batch and trainer.',
   placements: 'Job Affinity Test results import, placement support, employers and follow-ups.',
   finance: 'Flexible billing: bills in any portions, payments with deductions, reconciliation to the sanctioned amount.',
-  inventory: 'Kit issue per student with acknowledgement, stock per centre.',
   fees: 'Fee plans, receipts and dues for paid courses.',
   stipends: 'Stipend rules, monthly calculation from attendance and payout tracking.',
   expenses: 'Expenses per batch/centre and cost per student.',

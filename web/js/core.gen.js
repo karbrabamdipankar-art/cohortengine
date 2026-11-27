@@ -17,7 +17,7 @@
  *   P.lock(fn) → fn()
  * Keep this file free of `?.` / `??` (older Apps Script parsers) and of platform globals.
  */
-var CE_VERSION = '0.3.0';
+var CE_VERSION = '0.4.0';
 
 /* ====================================================================== */
 /* Schema                                                                 */
@@ -58,6 +58,13 @@ var CE_SCHEMA = {
     'materials', 'submitted_by', 'submitted_at', 'lat', 'lng']),
   Photos: ce_withCommon(['id', 'session_id', 'batch_id', 'date', 'file_id', 'thumb', 'caption', 'taken_at', 'lat', 'lng',
     'accuracy', 'distance_m', 'uploaded_by', 'width', 'height']),
+  KitIssues: ce_withCommon(['id', 'batch_id', 'student_id', 'centre_id', 'items', 'status', 'issued_on', 'issued_by',
+    'ack_type', 'ack_data', 'reason']),
+  StockMoves: ce_withCommon(['id', 'centre_id', 'item', 'qty', 'type', 'ref', 'date', 'note']),
+  ExternalResults: ce_withCommon(['id', 'batch_id', 'student_id', 'kind', 'name', 'status', 'date', 'score', 'result',
+    'recommendation', 'certificate_ref', 'reason', 'source']),
+  SupportLog: ce_withCommon(['id', 'batch_id', 'student_id', 'date', 'type', 'details', 'employer', 'outcome']),
+  FollowUps: ce_withCommon(['id', 'batch_id', 'student_id', 'date', 'mode', 'outcome', 'note']),
   AuditLog: ['id', 'at', 'user_email', 'action', 'entity', 'record_id', 'summary', 'changes']
 };
 
@@ -1075,6 +1082,348 @@ function ce_batchRegister(P, user, p) {
 }
 
 /* ====================================================================== */
+/* 1c: kits & stock, external results, placement support, follow-ups      */
+/* ====================================================================== */
+var CE_EXT_STATUSES = {
+  assessment: ['Not taken', 'Taken', 'Exempt'],
+  course: ['Not enrolled', 'Enrolled', 'Completed']
+};
+var CE_SUPPORT_TYPES = ['Counselling session', 'Job referral', 'Interview arranged', 'Interview attended', 'Offer received', 'Placed', 'Self-employed', 'Other'];
+var CE_FOLLOWUP_MODES = ['Phone call', 'WhatsApp', 'Home visit', 'In person', 'Other'];
+
+function ce_canAny(P, user, module, ops) { return ops.some(function (op) { return ce_can(P, user, module, op); }); }
+function ce_requireAny(P, user, module, ops) {
+  if (!ce_canAny(P, user, module, ops)) throw ce_err('forbidden', 'You do not have permission to change ' + module + '.');
+}
+
+/** Batch + its enrolled (non-removed) students, after checking the user can see the batch. */
+function ce_batchPeople(P, user, batchId) {
+  var b = ce_batchFor(P, user, batchId, 'view');
+  var studentsById = {};
+  ce_live(P.store.all('Students')).forEach(function (s) { studentsById[s.id] = s; });
+  var people = ce_live(P.store.all('BatchStudents')).filter(function (x) { return String(x.batch_id) === String(b.id) && x.status !== 'removed'; })
+    .map(function (x) {
+      var s = studentsById[x.student_id] || {};
+      return { student_id: x.student_id, name: s.name || '(deleted)', phone: s.phone || '', ee_reg_no: s.ee_reg_no || '', enrol_status: x.status, left_on: x.left_on || '', reason: x.reason || '' };
+    }).sort(function (a, c) { return a.name.localeCompare(c.name); });
+  return { b: b, people: people };
+}
+
+function ce_courseKit(P, courseId) {
+  var c = ce_find(P, 'Courses', courseId) || {};
+  return ce_json(c.kit_items, []).filter(function (k) { return k && k.name; }).map(function (k) { return { name: String(k.name), qty: Number(k.qty) || 1 }; });
+}
+
+function ce_stockBalance(P, centreId) {
+  var bal = {};
+  ce_live(P.store.all('StockMoves')).forEach(function (m) {
+    if (centreId && String(m.centre_id) !== String(centreId)) return;
+    var key = centreId ? m.item : m.centre_id + '|' + m.item;
+    bal[key] = (bal[key] || 0) + Number(m.qty || 0);
+  });
+  return bal;
+}
+
+/* ---------- Kits ---------- */
+function ce_kitBatch(P, user, p) {
+  ce_require(P, user, 'inventory', 'view');
+  var x = ce_batchPeople(P, user, p.batch_id);
+  var issues = {};
+  ce_live(P.store.all('KitIssues')).forEach(function (k) { if (String(k.batch_id) === String(x.b.id)) issues[k.student_id] = ce_clean(k); });
+  var kit = ce_courseKit(P, x.b.course_id);
+  var bal = ce_stockBalance(P, x.b.centre_id);
+  return {
+    batch: { id: x.b.id, code: x.b.code, centre_id: x.b.centre_id, status: x.b.status },
+    kit: kit, stock: kit.map(function (k) { return { name: k.name, qty_per_student: k.qty, balance: bal[k.name] || 0 }; }),
+    students: x.people.map(function (s) { var k = issues[s.student_id]; s.kit = k || null; return s; }),
+    can_issue: ce_canAny(P, user, 'inventory', ['create', 'edit'])
+  };
+}
+
+/** p: { batch_id, student_ids[], date, ack_type: 'signature'|'tick', ack_data (signature data URL, one student only), allow_negative } */
+function ce_kitIssue(P, user, p) {
+  ce_requireAny(P, user, 'inventory', ['create', 'edit']);
+  var x = ce_batchPeople(P, user, p.batch_id);
+  var b = x.b;
+  var ids = (p.student_ids || []).map(String);
+  if (!ids.length) throw ce_err('validation', 'Choose at least one student.');
+  var date = p.date || ce_localToday(P);
+  if (ce_daysBetween(date, ce_localToday(P)) < 0) throw ce_err('validation', 'Kit issue date cannot be in the future.');
+  var ack = p.ack_type === 'signature' ? 'signature' : 'tick';
+  if (ack === 'signature' && ids.length !== 1) throw ce_err('validation', 'A signature can only be taken for one student at a time.');
+  if (ack === 'signature' && String(p.ack_data || '').indexOf('data:image/') !== 0) throw ce_err('validation', 'Signature missing.');
+  if (p.ack_data && String(p.ack_data).length > 45000) throw ce_err('validation', 'Signature image too large.');
+  var onRoll = {};
+  x.people.forEach(function (s) { onRoll[s.student_id] = s; });
+  var existing = {};
+  ce_live(P.store.all('KitIssues')).forEach(function (k) { if (String(k.batch_id) === String(b.id)) existing[k.student_id] = k; });
+  var kit = ce_courseKit(P, b.course_id);
+  if (!kit.length) throw ce_err('validation', 'This course has no kit items. Add them on the course first.');
+  ids.forEach(function (id) {
+    if (!onRoll[id]) throw ce_err('validation', 'Student ' + id + ' is not in this batch.');
+    if (existing[id] && existing[id].status === 'issued') throw ce_err('validation', onRoll[id].name + ' has already received the kit.');
+  });
+  // Stock check (centre stock may be zero if stock is not being tracked; warn, don't block, unless asked).
+  var bal = ce_stockBalance(P, b.centre_id);
+  var short = kit.filter(function (k) { return (bal[k.name] || 0) - k.qty * ids.length < 0; }).map(function (k) { return k.name + ' (have ' + (bal[k.name] || 0) + ', need ' + k.qty * ids.length + ')'; });
+  if (short.length && !p.allow_negative) throw ce_err('stock', 'Not enough stock at this centre: ' + short.join(', ') + '.');
+  var stamp = ce_stamp(P, user.email);
+  var issues = [], moves = [];
+  ids.forEach(function (id) {
+    var row = { batch_id: b.id, student_id: id, centre_id: b.centre_id, items: JSON.stringify(kit), status: 'issued', issued_on: date, issued_by: user.email, ack_type: ack, ack_data: ack === 'signature' ? p.ack_data : '', reason: '' };
+    if (existing[id]) {
+      row.updated_at = stamp.updated_at; row.updated_by = user.email;
+      P.store.update('KitIssues', existing[id], row);
+      row.id = existing[id].id;
+    } else {
+      row.id = P.store.nextId('KIT');
+      Object.keys(stamp).forEach(function (k) { row[k] = stamp[k]; });
+      issues.push(row);
+    }
+    kit.forEach(function (k) {
+      var m = { id: P.store.nextId('STK'), centre_id: b.centre_id, item: k.name, qty: -k.qty, type: 'issued', ref: row.id, date: date, note: b.code + ' ' + id };
+      Object.keys(stamp).forEach(function (s) { m[s] = stamp[s]; });
+      moves.push(m);
+    });
+  });
+  if (issues.length) P.store.insertMany('KitIssues', issues);
+  P.store.insertMany('StockMoves', moves);
+  ce_audit(P, user.email, 'kit', 'inventory', b.id, 'Kit issued to ' + ids.length + ' student(s) in ' + b.code + ' (' + ack + ')' + (short.length ? '; stock went negative: ' + short.join(', ') : ''));
+  return ce_kitBatch(P, user, { batch_id: b.id });
+}
+
+/** p: { batch_id, student_id, reason } — record why a student did not receive the kit. */
+function ce_kitNotIssued(P, user, p) {
+  ce_requireAny(P, user, 'inventory', ['create', 'edit']);
+  var x = ce_batchPeople(P, user, p.batch_id);
+  if (!String(p.reason || '').trim()) throw ce_err('validation', 'Give a reason.');
+  if (!x.people.some(function (s) { return String(s.student_id) === String(p.student_id); })) throw ce_err('validation', 'Student is not in this batch.');
+  var cur = ce_live(P.store.all('KitIssues')).filter(function (k) { return String(k.batch_id) === String(x.b.id) && String(k.student_id) === String(p.student_id); })[0];
+  if (cur && cur.status === 'issued') throw ce_err('validation', 'The kit was already issued to this student.');
+  var row = { batch_id: x.b.id, student_id: p.student_id, centre_id: x.b.centre_id, items: '', status: 'not_issued', issued_on: '', issued_by: user.email, ack_type: '', ack_data: '', reason: String(p.reason).trim() };
+  if (cur) P.store.update('KitIssues', cur, row);
+  else { row.id = P.store.nextId('KIT'); var st = ce_stamp(P, user.email); Object.keys(st).forEach(function (k) { row[k] = st[k]; }); P.store.insert('KitIssues', row); }
+  ce_audit(P, user.email, 'kit', 'inventory', x.b.id, 'Kit not issued to ' + p.student_id + ' in ' + x.b.code + ': ' + row.reason);
+  return ce_kitBatch(P, user, { batch_id: x.b.id });
+}
+
+/** Stock per centre and item; p: { centre_id? } */
+function ce_stockList(P, user, p) {
+  ce_require(P, user, 'inventory', 'view');
+  var centres = ce_live(P.store.all('Centres')).filter(function (c) { return ce_inScope(P, user, CE_ENTITIES.centres, c); });
+  var allowed = centres.map(function (c) { return String(c.id); });
+  var bal = ce_stockBalance(P, null);
+  var rows = Object.keys(bal).map(function (k) { var i = k.indexOf('|'); return { centre_id: k.slice(0, i), item: k.slice(i + 1), balance: bal[k] }; })
+    .filter(function (r) { return allowed.indexOf(String(r.centre_id)) !== -1 && (!p.centre_id || String(r.centre_id) === String(p.centre_id)); });
+  var moves = ce_live(P.store.all('StockMoves')).filter(function (m) { return allowed.indexOf(String(m.centre_id)) !== -1 && (!p.centre_id || String(m.centre_id) === String(p.centre_id)); })
+    .slice(-300).reverse().map(ce_clean);
+  var items = {};
+  ce_live(P.store.all('Courses')).forEach(function (c) { ce_courseKit(P, c.id).forEach(function (k) { items[k.name] = true; }); });
+  return { balances: rows, moves: moves, known_items: Object.keys(items) };
+}
+
+/** p: { centre_id, items: [{ name, qty }], date, type: 'received'|'adjustment', note } */
+function ce_stockMove(P, user, p) {
+  ce_require(P, user, 'inventory', 'create');
+  var c = ce_find(P, 'Centres', p.centre_id);
+  if (!c || !ce_inScope(P, user, CE_ENTITIES.centres, c)) throw ce_err('validation', 'Choose one of your centres.');
+  var type = p.type === 'adjustment' ? 'adjustment' : 'received';
+  var items = (p.items || []).filter(function (i) { return i && String(i.name || '').trim() && Number(i.qty); });
+  if (!items.length) throw ce_err('validation', 'Enter at least one item and quantity.');
+  if (type === 'received' && items.some(function (i) { return Number(i.qty) < 0; })) throw ce_err('validation', 'Received quantities must be positive. Use an adjustment to reduce stock.');
+  if (type === 'adjustment' && !String(p.note || '').trim()) throw ce_err('validation', 'Explain the adjustment (e.g. damaged, counted short).');
+  var stamp = ce_stamp(P, user.email);
+  var moves = items.map(function (i) {
+    var m = { id: P.store.nextId('STK'), centre_id: c.id, item: String(i.name).trim(), qty: Number(i.qty), type: type, ref: '', date: p.date || ce_localToday(P), note: String(p.note || '').trim() };
+    Object.keys(stamp).forEach(function (k) { m[k] = stamp[k]; });
+    return m;
+  });
+  P.store.insertMany('StockMoves', moves);
+  ce_audit(P, user.email, 'stock', 'inventory', c.id, c.code + ' stock ' + type + ': ' + items.map(function (i) { return i.qty + ' × ' + i.name; }).join(', '));
+  return ce_stockList(P, user, { centre_id: c.id });
+}
+
+/* ---------- External tests & courses ---------- */
+function ce_externalBatch(P, user, p) {
+  ce_require(P, user, 'assessments', 'view');
+  var x = ce_batchPeople(P, user, p.batch_id);
+  var course = ce_find(P, 'Courses', x.b.course_id) || {};
+  var defs = ce_json(course.external_assessments, []).map(function (n) { return { kind: 'assessment', name: String(n) }; })
+    .concat(ce_json(course.external_courses, []).map(function (n) { return { kind: 'course', name: String(n) }; }));
+  var res = {};
+  ce_live(P.store.all('ExternalResults')).forEach(function (r) { if (String(r.batch_id) === String(x.b.id)) res[r.student_id + '|' + r.kind + '|' + r.name] = ce_clean(r); });
+  return {
+    batch: { id: x.b.id, code: x.b.code }, items: defs, statuses: CE_EXT_STATUSES,
+    students: x.people.map(function (s) {
+      s.results = {};
+      defs.forEach(function (d) { s.results[d.kind + '|' + d.name] = res[s.student_id + '|' + d.kind + '|' + d.name] || null; });
+      return s;
+    }),
+    can_edit: ce_canAny(P, user, 'assessments', ['create', 'edit'])
+  };
+}
+
+function ce_extUpsert(P, user, b, studentId, kind, name, fields, source, stamp) {
+  var cur = ce_live(P.store.all('ExternalResults')).filter(function (r) {
+    return String(r.batch_id) === String(b.id) && String(r.student_id) === String(studentId) && r.kind === kind && r.name === name;
+  })[0];
+  var data = {};
+  ['status', 'date', 'score', 'result', 'recommendation', 'certificate_ref', 'reason'].forEach(function (k) { if (fields[k] !== undefined) data[k] = String(fields[k]).trim(); });
+  if (data.status && CE_EXT_STATUSES[kind].indexOf(data.status) === -1) throw ce_err('validation', 'Status must be one of: ' + CE_EXT_STATUSES[kind].join(', ') + '.');
+  if (data.date && isNaN(ce_dateToUTC(data.date))) throw ce_err('validation', 'Date must be YYYY-MM-DD.');
+  data.source = source;
+  if (cur) {
+    var d = ce_diff(cur, data);
+    if (!Object.keys(d).length) return null;
+    data.updated_at = stamp.updated_at; data.updated_by = stamp.updated_by;
+    P.store.update('ExternalResults', cur, data);
+    return d;
+  }
+  var row = { id: P.store.nextId('EXT'), batch_id: b.id, student_id: studentId, kind: kind, name: name, status: '', date: '', score: '', result: '', recommendation: '', certificate_ref: '', reason: '' };
+  Object.keys(data).forEach(function (k) { row[k] = data[k]; });
+  Object.keys(stamp).forEach(function (k) { row[k] = stamp[k]; });
+  P.store.insert('ExternalResults', row);
+  return { created: true };
+}
+
+function ce_extDef(P, b, kind, name) {
+  var course = ce_find(P, 'Courses', b.course_id) || {};
+  var list = ce_json(kind === 'course' ? course.external_courses : course.external_assessments, []).map(String);
+  if (list.indexOf(String(name)) === -1) throw ce_err('validation', '"' + name + '" is not linked to this course.');
+}
+
+/** p: { batch_id, student_id, kind, name, status, date, score, result, recommendation, certificate_ref, reason } */
+function ce_externalSave(P, user, p) {
+  ce_requireAny(P, user, 'assessments', ['create', 'edit']);
+  var x = ce_batchPeople(P, user, p.batch_id);
+  if (!x.people.some(function (s) { return String(s.student_id) === String(p.student_id); })) throw ce_err('validation', 'Student is not in this batch.');
+  if (!CE_EXT_STATUSES[p.kind]) throw ce_err('validation', 'Unknown kind.');
+  ce_extDef(P, x.b, p.kind, p.name);
+  var ch = ce_extUpsert(P, user, x.b, p.student_id, p.kind, p.name, p, 'manual', ce_stamp(P, user.email));
+  if (ch) ce_audit(P, user.email, 'update', 'external_results', x.b.id, p.name + ' for ' + p.student_id + ' in ' + x.b.code, ch.created ? null : ch);
+  return ce_externalBatch(P, user, { batch_id: x.b.id });
+}
+
+/**
+ * Import results from the external platform's export. Rows are matched to batch students by
+ * student_id, Exchange registration no., phone (last 10 digits), then exact name.
+ * p: { batch_id, kind, name, rows: [{ student_id|ee_reg_no|phone|name, status, date, score, result, recommendation, certificate_ref }], commit }
+ */
+function ce_externalImport(P, user, p) {
+  ce_requireAny(P, user, 'assessments', ['create', 'edit']);
+  var x = ce_batchPeople(P, user, p.batch_id);
+  if (!CE_EXT_STATUSES[p.kind]) throw ce_err('validation', 'Unknown kind.');
+  ce_extDef(P, x.b, p.kind, p.name);
+  var by = { id: {}, reg: {}, phone: {}, name: {} };
+  x.people.forEach(function (s) {
+    by.id[String(s.student_id).toUpperCase()] = s;
+    if (s.ee_reg_no) by.reg[String(s.ee_reg_no).toLowerCase()] = s;
+    if (s.phone) by.phone[ce_digits(s.phone).slice(-10)] = s;
+    by.name[String(s.name).toLowerCase().replace(/\s+/g, ' ').trim()] = s;
+  });
+  var rep = { total: (p.rows || []).length, matched: [], unmatched: [], errors: [], duplicates: [] };
+  var seen = {};
+  var stamp = ce_stamp(P, user.email);
+  var defaultStatus = p.kind === 'course' ? 'Enrolled' : 'Taken';
+  (p.rows || []).forEach(function (r, i) {
+    var line = i + 2;
+    var s = (r.student_id && by.id[String(r.student_id).toUpperCase()]) ||
+      (r.ee_reg_no && by.reg[String(r.ee_reg_no).toLowerCase().trim()]) ||
+      (r.phone && by.phone[ce_digits(r.phone).slice(-10)]) ||
+      (r.name && by.name[String(r.name).toLowerCase().replace(/\s+/g, ' ').trim()]);
+    if (!s) { rep.unmatched.push({ row: line, label: r.name || r.ee_reg_no || r.phone || r.student_id || '?' }); return; }
+    if (seen[s.student_id]) { rep.duplicates.push({ row: line, name: s.name, first_row: seen[s.student_id] }); return; }
+    seen[s.student_id] = line;
+    var fields = {
+      status: r.status || (p.kind === 'course' && /^(y|yes|completed|done|true|1)$/i.test(String(r.completed || '')) ? 'Completed' : defaultStatus),
+      date: r.date || '', score: r.score || '', result: r.result || '', recommendation: r.recommendation || '', certificate_ref: r.certificate_ref || ''
+    };
+    if (CE_EXT_STATUSES[p.kind].indexOf(fields.status) === -1) { rep.errors.push({ row: line, name: s.name, message: 'status "' + fields.status + '" is not one of ' + CE_EXT_STATUSES[p.kind].join(', ') }); return; }
+    if (fields.date && isNaN(ce_dateToUTC(fields.date))) { rep.errors.push({ row: line, name: s.name, message: 'date must be YYYY-MM-DD' }); return; }
+    rep.matched.push({ row: line, student_id: s.student_id, name: s.name, fields: fields });
+  });
+  if (p.commit) {
+    rep.matched.forEach(function (m) { ce_extUpsert(P, user, x.b, m.student_id, p.kind, p.name, m.fields, 'import', stamp); });
+    ce_audit(P, user.email, 'import', 'external_results', x.b.id, 'Imported ' + p.name + ' results for ' + rep.matched.length + ' student(s) in ' + x.b.code + '; ' + rep.unmatched.length + ' unmatched');
+  }
+  return rep;
+}
+
+/* ---------- Placement support & follow-ups ---------- */
+function ce_logList(P, tab, batchId) {
+  return ce_live(P.store.all(tab)).filter(function (r) { return String(r.batch_id) === String(batchId); })
+    .sort(function (a, c) { return String(c.date).localeCompare(String(a.date)); }).map(ce_clean);
+}
+
+/** Consecutive absences counted back from the latest marked day, per student. */
+function ce_absenceStreaks(P, batchId) {
+  var sessions = ce_live(P.store.all('Sessions')).filter(function (s) { return String(s.batch_id) === String(batchId) && s.status === 'Held'; })
+    .sort(function (a, b) { return Number(b.day_no) - Number(a.day_no); });
+  var att = {};
+  ce_live(P.store.all('Attendance')).forEach(function (a) { if (String(a.batch_id) === String(batchId)) att[a.student_id + '|' + a.session_id] = a.status; });
+  return function (studentId) {
+    var n = 0, last = '';
+    for (var i = 0; i < sessions.length; i++) {
+      var m = att[studentId + '|' + sessions[i].id];
+      if (!m) continue;
+      if (m === 'A') { n++; } else { last = sessions[i].date; break; }
+    }
+    return { streak: n, last_present: last };
+  };
+}
+
+function ce_peopleLog(P, user, p) {
+  ce_require(P, user, 'batches', 'view');
+  var x = ce_batchPeople(P, user, p.batch_id);
+  var streak = ce_absenceStreaks(P, x.b.id);
+  var support = ce_logList(P, 'SupportLog', x.b.id);
+  var follow = ce_logList(P, 'FollowUps', x.b.id);
+  return {
+    batch: { id: x.b.id, code: x.b.code },
+    support_types: CE_SUPPORT_TYPES, followup_modes: CE_FOLLOWUP_MODES,
+    students: x.people.map(function (s) {
+      var st = streak(s.student_id);
+      s.absent_streak = st.streak; s.last_present = st.last_present;
+      s.support = support.filter(function (r) { return String(r.student_id) === String(s.student_id); });
+      s.followups = follow.filter(function (r) { return String(r.student_id) === String(s.student_id); });
+      s.needs_followup = s.enrol_status === 'dropped' || st.streak >= 2;
+      return s;
+    }),
+    can_support: ce_canAny(P, user, 'placements', ['create', 'edit']),
+    can_followup: ce_canAny(P, user, 'attendance', ['create', 'edit']) || ce_canAny(P, user, 'students', ['create', 'edit'])
+  };
+}
+
+/** p: { batch_id, student_id, date, type, details, employer, outcome } */
+function ce_supportAdd(P, user, p) {
+  ce_requireAny(P, user, 'placements', ['create', 'edit']);
+  var x = ce_batchPeople(P, user, p.batch_id);
+  if (!x.people.some(function (s) { return String(s.student_id) === String(p.student_id); })) throw ce_err('validation', 'Student is not in this batch.');
+  if (CE_SUPPORT_TYPES.indexOf(p.type) === -1) throw ce_err('validation', 'Choose a type of support.');
+  var row = { id: P.store.nextId('SUP'), batch_id: x.b.id, student_id: p.student_id, date: p.date || ce_localToday(P), type: p.type, details: String(p.details || '').trim(), employer: String(p.employer || '').trim(), outcome: String(p.outcome || '').trim() };
+  if (isNaN(ce_dateToUTC(row.date))) throw ce_err('validation', 'Date must be YYYY-MM-DD.');
+  var st = ce_stamp(P, user.email); Object.keys(st).forEach(function (k) { row[k] = st[k]; });
+  P.store.insert('SupportLog', row);
+  ce_audit(P, user.email, 'create', 'placement_support', row.id, p.type + ' for ' + p.student_id + ' (' + x.b.code + ')');
+  return ce_peopleLog(P, user, { batch_id: x.b.id });
+}
+
+/** p: { batch_id, student_id, date, mode, outcome, note } */
+function ce_followupAdd(P, user, p) {
+  if (!(ce_canAny(P, user, 'attendance', ['create', 'edit']) || ce_canAny(P, user, 'students', ['create', 'edit']))) throw ce_err('forbidden', 'You do not have permission to log follow-ups.');
+  var x = ce_batchPeople(P, user, p.batch_id);
+  if (!x.people.some(function (s) { return String(s.student_id) === String(p.student_id); })) throw ce_err('validation', 'Student is not in this batch.');
+  if (CE_FOLLOWUP_MODES.indexOf(p.mode) === -1) throw ce_err('validation', 'Choose how you followed up.');
+  if (!String(p.outcome || '').trim()) throw ce_err('validation', 'Write the outcome (e.g. will return tomorrow, not reachable).');
+  var row = { id: P.store.nextId('FUP'), batch_id: x.b.id, student_id: p.student_id, date: p.date || ce_localToday(P), mode: p.mode, outcome: String(p.outcome).trim(), note: String(p.note || '').trim() };
+  if (isNaN(ce_dateToUTC(row.date))) throw ce_err('validation', 'Date must be YYYY-MM-DD.');
+  var st = ce_stamp(P, user.email); Object.keys(st).forEach(function (k) { row[k] = st[k]; });
+  P.store.insert('FollowUps', row);
+  ce_audit(P, user.email, 'create', 'followups', row.id, p.mode + ' follow-up with ' + p.student_id + ' (' + x.b.code + '): ' + row.outcome);
+  return ce_peopleLog(P, user, { batch_id: x.b.id });
+}
+
+/* ====================================================================== */
 /* Student import (Employment Exchange referral lists)                    */
 /* ====================================================================== */
 var CE_IMPORT_FIELDS = ['name', 'gender', 'dob', 'phone', 'alt_phone', 'email', 'guardian_name', 'guardian_phone', 'address',
@@ -1261,6 +1610,17 @@ function ce_route(P, req) {
     case 'photo.get': return ce_photoGet(P, user, p);
     case 'photo.delete': return locked(function () { return ce_photoDelete(P, user, p); });
     case 'batch.register': return ce_batchRegister(P, user, p);
+    case 'kit.batch': return ce_kitBatch(P, user, p);
+    case 'kit.issue': return locked(function () { return ce_kitIssue(P, user, p); });
+    case 'kit.notIssued': return locked(function () { return ce_kitNotIssued(P, user, p); });
+    case 'stock.list': return ce_stockList(P, user, p);
+    case 'stock.move': return locked(function () { return ce_stockMove(P, user, p); });
+    case 'external.batch': return ce_externalBatch(P, user, p);
+    case 'external.save': return locked(function () { return ce_externalSave(P, user, p); });
+    case 'external.import': return p.commit ? locked(function () { return ce_externalImport(P, user, p); }) : ce_externalImport(P, user, p);
+    case 'people.log': return ce_peopleLog(P, user, p);
+    case 'support.add': return locked(function () { return ce_supportAdd(P, user, p); });
+    case 'followup.add': return locked(function () { return ce_followupAdd(P, user, p); });
     default: throw ce_err('bad_request', 'Unknown action "' + a + '".');
   }
 }
