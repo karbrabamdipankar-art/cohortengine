@@ -1,0 +1,91 @@
+// App shell: sidebar (labels → icon rail → drawer), top bar, profile menu.
+import { h, clear, avatar } from './ui.js';
+import { icon } from './icons.js';
+import { state, can, me, roleLabel } from './state.js';
+import { DEMO } from './api.js';
+
+/** Modules that have a real page in this build. Everything else shows "coming soon". */
+export const BUILT = { dashboard: '#/dashboard', projects: '#/projects', centres: '#/centres', users: '#/users', settings: '#/settings', audit: '#/audit' };
+
+let els = {};
+let onSignOut = () => {};
+
+export function moduleHref(key) { return BUILT[key] || `#/m/${key}`; }
+
+export function renderShell(root, signOut) {
+  onSignOut = signOut;
+  clear(root);
+  const nav = h('nav', { class: 'sidebar', 'aria-label': 'Main menu' });
+  const brand = h('a', { class: 'brand', href: '#/dashboard', style: { color: '#fff', textDecoration: 'none' } },
+    h('span', { class: 'brand-logo' }, h('img', { src: 'assets/logo.png', alt: 'The Beginners logo' })),
+    h('span', { class: 'brand-text' },
+      h('div', { class: 'brand-name' }, 'CohortEngine'),
+      h('div', { class: 'brand-org' }, 'by ' + (state.meta.settings.org_name || 'The Beginners')))
+  );
+  nav.append(brand);
+
+  const groups = {};
+  for (const m of state.meta.modules) {
+    if (!can(m.key, 'view')) continue;
+    (groups[m.group] = groups[m.group] || []).push(m);
+  }
+  for (const [g, mods] of Object.entries(groups)) {
+    const box = h('div', { class: 'nav-group' }, h('div', { class: 'nav-group-title' }, g));
+    for (const m of mods) {
+      const built = !!BUILT[m.key];
+      box.append(h('a', {
+        class: 'nav-item' + (built ? '' : ' is-soon'), href: moduleHref(m.key), dataset: { key: m.key },
+        title: m.label + (built ? '' : ` — coming in phase ${m.phase}`),
+        onclick: () => document.body.classList.remove('drawer-open')
+      }, icon(m.key, 19), h('span', { class: 'nav-label' }, m.label), built ? null : h('span', { class: 'soon' }, 'P' + m.phase)));
+    }
+    nav.append(box);
+  }
+  nav.append(h('div', { class: 'sidebar-foot' }, 'v' + (state.meta.version || '')));
+
+  const tabs = h('div', { class: 'top-tabs' });
+  const u = me();
+  const profileBtn = h('button', { class: 'profile-btn', 'aria-haspopup': 'menu', onclick: (e) => openProfileMenu(e.currentTarget) },
+    h('span', { class: 'profile-name' }, u.name), avatar(u.name, u.picture, 30));
+  const topbar = h('header', { class: 'topbar' },
+    h('button', { class: 'icon-btn hamburger', 'aria-label': 'Open menu', onclick: () => document.body.classList.toggle('drawer-open') }, icon('menu', 18)),
+    tabs,
+    h('div', { class: 'top-spacer' }),
+    DEMO ? h('span', { class: 'demo-badge', title: 'No server connected: data is stored only in this browser.' }, 'Demo mode') : null,
+    profileBtn
+  );
+  const view = h('main', { class: 'content', id: 'view' });
+  const main = h('div', { class: 'main' }, topbar, view,
+    h('footer', { class: 'footer' }, h('span', null, '© ' + new Date().getFullYear() + ' ' + (state.meta.settings.org_name || 'The Beginners')), h('span', null, 'CohortEngine')));
+  root.append(h('div', { class: 'app' }, nav, main, h('div', { class: 'drawer-scrim', onclick: () => document.body.classList.remove('drawer-open') })));
+  window.addEventListener('scroll', () => topbar.classList.toggle('scrolled', window.scrollY > 4), { passive: true });
+  els = { nav, tabs, view };
+  return view;
+}
+
+export function setActiveNav(key) {
+  els.nav?.querySelectorAll('.nav-item').forEach((a) => a.classList.toggle('active', a.dataset.key === key));
+}
+
+/** tabs: [{ label, href, active }] */
+export function setTopTabs(tabs) {
+  if (!els.tabs) return;
+  clear(els.tabs);
+  for (const t of tabs) els.tabs.append(h('a', { class: 'top-tab' + (t.active ? ' active' : ''), href: t.href }, t.label));
+}
+
+function openProfileMenu(anchor) {
+  document.querySelector('.menu')?.remove();
+  const u = me();
+  const r = anchor.getBoundingClientRect();
+  const menu = h('div', { class: 'menu', role: 'menu', style: { top: r.bottom + 8 + 'px', right: Math.max(12, window.innerWidth - r.right) + 'px' } },
+    h('div', { class: 'menu-head' }, avatar(u.name, u.picture, 40),
+      h('div', null, h('div', { style: { fontWeight: 600 } }, u.name), h('div', { class: 'cell-sub' }, u.email),
+        h('span', { class: 'pill pill-blue', style: { marginTop: '4px' } }, roleLabel(u.role)))),
+    h('button', { class: 'menu-item', role: 'menuitem', onclick: () => { menu.remove(); onSignOut(); } }, icon('logout', 16), 'Sign out')
+  );
+  document.body.append(menu);
+  setTimeout(() => document.addEventListener('mousedown', function off(e) {
+    if (!menu.contains(e.target)) { menu.remove(); document.removeEventListener('mousedown', off); }
+  }), 0);
+}

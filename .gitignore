@@ -1,0 +1,18 @@
+# The GitHub repository is public (GitHub Pages on a free plan): keep private material out.
+docs/SPEC.md
+/reference/
+/assets/
+*.docx
+*.xlsx
+*.csv
+
+# Local / tooling
+.claude/
+.vscode/
+.idea/
+node_modules/
+.DS_Store
+Thumbs.db
+.env
+.clasp.json
+.clasprc.json
