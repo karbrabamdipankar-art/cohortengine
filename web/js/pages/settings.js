@@ -1,11 +1,11 @@
 // Settings: organisation details, dropdown lists, roles & permissions.
-import { h, clear, toast, spinner, emptyState, isTrue, formDialog } from '../ui.js?v=0.7.0';
-import { icon } from '../icons.js?v=0.7.0';
-import { api } from '../api.js?v=0.7.0';
-import { state, can, me } from '../state.js?v=0.7.0';
-import { setTopTabs } from '../shell.js?v=0.7.0';
-import { buildForm } from '../form.js?v=0.7.0';
-import { OP_KEYS, OP_LETTERS } from '../rules.js?v=0.7.0';
+import { h, clear, toast, spinner, emptyState, isTrue, formDialog } from '../ui.js?v=0.8.0';
+import { icon } from '../icons.js?v=0.8.0';
+import { api } from '../api.js?v=0.8.0';
+import { state, can, me } from '../state.js?v=0.8.0';
+import { setTopTabs } from '../shell.js?v=0.8.0';
+import { buildForm } from '../form.js?v=0.8.0';
+import { OP_KEYS, OP_LETTERS } from '../rules.js?v=0.8.0';
 
 export const MODULE = 'settings';
 
@@ -68,6 +68,14 @@ function orgTab(body) {
       fields: [
         { key: 'bill_prefix', label: 'Bill number prefix', help: 'Bills are numbered PREFIX/2026-27/001, restarting each financial year.' },
         { key: 'bank_details', label: 'Bank details printed on bills', type: 'textarea', placeholder: 'Account name, account no., bank, branch, IFSC' }
+      ]
+    },
+    {
+      title: 'Certificates',
+      fields: [
+        { key: 'certificate_prefix', label: 'Certificate number prefix', help: 'Certificates are numbered PREFIX/2026/00001, restarting each year.' },
+        { key: 'grade_bands', label: 'Grades (grade:minimum %)', help: 'Highest first, e.g. A+:90, A:80, B:65, C:50, D:40. Below the pass mark the grade is F.' },
+        { key: 'public_site_url', label: 'Public address for certificate QR codes', help: 'Filled in automatically the first time a certificate is issued. Change only if the app moves to a new address.' }
       ]
     },
     {

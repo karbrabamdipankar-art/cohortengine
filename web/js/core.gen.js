@@ -18,7 +18,7 @@
  *   P.lock(fn) → fn()
  * Keep this file free of `?.` / `??` (older Apps Script parsers) and of platform globals.
  */
-var CE_VERSION = '0.7.0';
+var CE_VERSION = '0.8.0';
 
 /* ====================================================================== */
 /* Schema                                                                 */
@@ -89,6 +89,11 @@ var CE_SCHEMA = {
     'batch_id', 'centre_id', 'category', 'description', 'priority', 'is_anonymous', 'is_sensitive', 'status',
     'assigned_user_id', 'due_date', 'resolution', 'resolved_at', 'closed_at']),
   Notes: ce_withCommon(['id', 'entity', 'record_id', 'kind', 'text']),
+  Assessments: ce_withCommon(['id', 'batch_id', 'centre_id', 'name', 'type', 'date', 'assessor_type', 'assessor_name', 'components', 'pass_pct', 'status', 'notes']),
+  AssessmentMarks: ce_withCommon(['id', 'assessment_id', 'batch_id', 'student_id', 'scores', 'total', 'max_total', 'pct', 'result', 'grade', 'absent']),
+  Certificates: ce_withCommon(['id', 'cert_no', 'verify_code', 'student_id', 'batch_id', 'centre_id', 'course_id', 'project_id', 'project_code',
+    'student_name', 'guardian_name', 'course_name', 'start_date', 'end_date', 'attendance_pct', 'grade', 'result', 'issued_on', 'issued_by',
+    'file_id', 'status', 'revoked_reason', 'override_reason']),
   AuditLog: ['id', 'at', 'user_email', 'action', 'entity', 'record_id', 'summary', 'changes']
 };
 
@@ -204,6 +209,10 @@ var CE_ENTITIES = {
     scope: [{ field: 'centre_pref_id', userField: 'centre_ids' }]
   },
   tasks: { tab: 'Tasks', module: 'tasks', prefix: 'TSK', required: ['title'] },
+  assessments: {
+    tab: 'Assessments', module: 'assessments', prefix: 'ASM', required: ['batch_id', 'name', 'date'],
+    scope: [{ field: 'centre_id', userField: 'centre_ids' }]
+  },
   complaints: {
     tab: 'Complaints', module: 'complaints', prefix: 'CMP', required: ['category', 'description'],
     scope: [{ field: 'centre_id', userField: 'centre_ids' }]
@@ -218,7 +227,7 @@ var CE_SENSITIVE_RE = /harass|behaviour|abuse|sexual|misconduct/i;
 
 var CE_EDITABLE_SETTINGS = ['org_name', 'org_tagline', 'org_address', 'org_phone', 'org_email', 'org_website',
   'org_pan', 'org_gstin', 'signatory_name', 'signatory_designation', 'attendance_min_pct', 'photos_min_per_day', 'session_hours',
-  'bill_prefix', 'bank_details', 'public_enquiry_enabled'];
+  'bill_prefix', 'bank_details', 'public_enquiry_enabled', 'certificate_prefix', 'grade_bands', 'public_site_url'];
 
 /* ====================================================================== */
 /* Helpers                                                                */
@@ -388,11 +397,12 @@ function ce_inScope(P, user, def, row) {
     if (!hit) return false;
   }
   // Trainers only see their own batches and the students in them.
-  if (user.role === 'trainer' && (def.tab === 'Batches' || def.tab === 'Students')) {
+  if (user.role === 'trainer' && (def.tab === 'Batches' || def.tab === 'Students' || def.tab === 'Assessments')) {
     var t = ce_trainerFor(P, user);
     if (!t) return false;
     var myBatches = ce_trainerBatchIds(P, t.id);
     if (def.tab === 'Batches') return myBatches.indexOf(String(row.id)) !== -1;
+    if (def.tab === 'Assessments') return !row.batch_id || myBatches.indexOf(String(row.batch_id)) !== -1;
     return ce_live(P.store.all('BatchStudents')).some(function (bs) { return String(bs.student_id) === String(row.id) && myBatches.indexOf(String(bs.batch_id)) !== -1; });
   }
   return true;
@@ -483,6 +493,7 @@ function ce_save(P, user, p) {
     var clash = ce_live(P.store.all(def.tab)).some(function (r) { return String(r[k]).toLowerCase() === val && String(r.id) !== String(merged.id || ''); });
     if (clash) throw ce_err('validation', 'Another record already uses this ' + k + ': ' + merged[k]);
   });
+  if (CE_HOOKS[p.entity] && CE_HOOKS[p.entity].prepare) CE_HOOKS[p.entity].prepare(P, user, merged, data); // derive scope fields first
   if (!ce_inScope(P, user, def, merged) && def.tab !== 'Batches' && def.tab !== 'Students') {
     throw ce_err('forbidden', 'You can only save records for your assigned centres/projects.');
   }
@@ -1712,6 +1723,9 @@ function ce_reportData(P, user, p) {
   var extDefs = ce_json(course.external_assessments, []).map(function (n) { return { kind: 'assessment', name: String(n) }; })
     .concat(ce_json(course.external_courses, []).map(function (n) { return { kind: 'course', name: String(n) }; }));
 
+  var finals = ce_finalResults(P, b.id).results;
+  var certsBy = {};
+  ce_live(P.store.all('Certificates')).forEach(function (c) { if (String(c.batch_id) === String(b.id) && c.status !== 'Revoked') certsBy[c.student_id] = c; });
   var students = enrol.map(function (x) {
     var s = studentsById[x.student_id] || {};
     var marks = sessions.map(function (se) { var a = att.filter(function (r) { return String(r.session_id) === String(se.id) && String(r.student_id) === String(x.student_id); })[0]; return a ? a.status : ''; });
@@ -1734,6 +1748,8 @@ function ce_reportData(P, user, p) {
       marks: marks, present: present, days: eligible, pct: pct, completed: completed, on_track: onTrack,
       kit: kit ? { status: kit.status, issued_on: kit.issued_on, ack_type: kit.ack_type, ack_data: kit.ack_data, reason: kit.reason } : null,
       results: results,
+      assessment: finals[x.student_id] ? { result: finals[x.student_id].result, pct: finals[x.student_id].pct, grade: finals[x.student_id].grade, name: finals[x.student_id].name } : null,
+      certificate: certsBy[x.student_id] ? { cert_no: certsBy[x.student_id].cert_no, issued_on: certsBy[x.student_id].issued_on } : null,
       support: support.filter(function (r) { return String(r.student_id) === String(x.student_id); }).map(ce_clean),
       followups: follow.filter(function (r) { return String(r.student_id) === String(x.student_id); }).map(ce_clean)
     };
@@ -2506,8 +2522,650 @@ function ce_meta(P, user) {
     batch_statuses: CE_BATCH_STATUSES,
     task_statuses: CE_TASK_STATUSES, priorities: CE_PRIORITIES, complaint_statuses: CE_COMPLAINT_STATUSES,
     enquiry_stages: ce_enquiryStages(P).filter(function (s) { return s.active; }),
+    assessment_types: CE_ASSESS_TYPES,
     counts: ce_myCounts(P, user)
   };
+}
+
+/* ====================================================================== */
+/* 2a: Assessments, marks, grades, certificates, public verification      */
+/* ====================================================================== */
+var CE_ASSESS_TYPES = ['Internal', 'Final', 'Re-test'];
+var CE_ASSESS_FINAL = ['Final', 'Re-test'];
+
+/** "A+:90, A:80, B:65" → [{ grade, min }] highest first. */
+function ce_gradeBands(P) {
+  var raw = String(ce_settingsMap(P).grade_bands || 'A+:90, A:80, B:65, C:50, D:40');
+  return raw.split(',').map(function (x) {
+    var m = x.split(':');
+    return { grade: String(m[0] || '').trim(), min: Number(m[1]) };
+  }).filter(function (b) { return b.grade && !isNaN(b.min); }).sort(function (a, b) { return b.min - a.min; });
+}
+function ce_gradeFor(bands, pct) {
+  if (pct === null || pct === '' || isNaN(Number(pct))) return '';
+  for (var i = 0; i < bands.length; i++) if (Number(pct) >= bands[i].min) return bands[i].grade;
+  return 'E';
+}
+
+function ce_assessComponents(v) {
+  var list = ce_json(v, null);
+  if (!Array.isArray(list) || !list.length) return [{ name: 'Total', max: 100 }];
+  return list.map(function (c) { return { name: String(c.name || '').trim(), max: Number(c.max) }; });
+}
+
+CE_HOOKS.assessments = {
+  prepare: function (P, user, merged, data) {
+    var b = ce_find(P, 'Batches', merged.batch_id);
+    if (b) { merged.centre_id = b.centre_id; data.centre_id = b.centre_id; }
+  },
+  validate: function (P, user, merged, current, isNew, data) {
+    var b = ce_find(P, 'Batches', merged.batch_id);
+    if (!b || !ce_inScope(P, user, CE_ENTITIES.batches, b)) throw ce_err('validation', 'Batch not found.');
+    if (current && String(current.batch_id) !== String(merged.batch_id)) throw ce_err('validation', 'An assessment cannot move to another batch.');
+    data.centre_id = b.centre_id;
+    if (isNew && !merged.type) data.type = 'Final';
+    if (CE_ASSESS_TYPES.indexOf(data.type || merged.type) === -1) throw ce_err('validation', 'Type must be Internal, Final or Re-test.');
+    if (isNaN(ce_dateToUTC(merged.date))) throw ce_err('validation', 'Enter the assessment date.');
+    var comps = ce_assessComponents(merged.components);
+    var names = {};
+    comps.forEach(function (c) {
+      if (!c.name) throw ce_err('validation', 'Every component needs a name.');
+      if (!(c.max > 0)) throw ce_err('validation', 'Maximum marks for "' + c.name + '" must be more than 0.');
+      if (names[c.name.toLowerCase()]) throw ce_err('validation', 'Component "' + c.name + '" is listed twice.');
+      names[c.name.toLowerCase()] = true;
+    });
+    data.components = JSON.stringify(comps);
+    var pass = merged.pass_pct === '' || merged.pass_pct === undefined || merged.pass_pct === null ? 40 : Number(merged.pass_pct);
+    if (isNaN(pass) || pass < 0 || pass > 100) throw ce_err('validation', 'Pass mark must be between 0 and 100 %.');
+    data.pass_pct = pass;
+    if (isNew && !merged.status) data.status = 'Planned';
+    if (current && ce_live(P.store.all('AssessmentMarks')).some(function (m) { return String(m.assessment_id) === String(current.id); })
+      && JSON.stringify(ce_assessComponents(current.components)) !== data.components) {
+      throw ce_err('validation', 'Marks are already entered, so the components cannot change. Clear the marks first.');
+    }
+    if (current && Number(current.pass_pct) !== pass) ce_assessRepass(P, user, { id: current.id, pass_pct: pass });
+  }
+};
+
+/** Latest Final/Re-test result per student: { student_id: { result, pct, grade, assessment_id, name, date } } */
+function ce_finalResults(P, batchId) {
+  var assess = ce_live(P.store.all('Assessments')).filter(function (a) { return String(a.batch_id) === String(batchId) && CE_ASSESS_FINAL.indexOf(a.type) !== -1; });
+  var byId = {};
+  assess.forEach(function (a) { byId[a.id] = a; });
+  var out = {};
+  ce_live(P.store.all('AssessmentMarks')).forEach(function (m) {
+    var a = byId[m.assessment_id];
+    if (!a) return;
+    var cur = out[m.student_id];
+    if (cur && ce_dateToUTC(cur.date) > ce_dateToUTC(a.date)) return;
+    if (cur && cur.date === a.date && cur.type === 'Re-test' && a.type !== 'Re-test') return;
+    out[m.student_id] = { result: m.result, pct: m.pct === '' ? null : Number(m.pct), grade: m.grade, assessment_id: a.id, name: a.name, date: a.date, type: a.type };
+  });
+  return { results: out, has_final: assess.length > 0 };
+}
+
+/** Attendance & completion per enrolled student (same rules as the Final Report). */
+function ce_batchCompletion(P, b) {
+  var course = ce_find(P, 'Courses', b.course_id) || {};
+  var settings = ce_settingsMap(P);
+  var minPct = Number(course.min_attendance_pct || settings.attendance_min_pct || 0);
+  var sessions = ce_live(P.store.all('Sessions')).filter(function (s) { return String(s.batch_id) === String(b.id); });
+  var held = sessions.filter(function (s) { return s.status === 'Held'; });
+  var trainingOver = sessions.length > 0 && sessions.every(function (s) { return s.status === 'Held' || s.status === 'Cancelled'; });
+  var heldIds = {};
+  held.forEach(function (s) { heldIds[s.id] = s; });
+  var att = ce_live(P.store.all('Attendance')).filter(function (a) { return String(a.batch_id) === String(b.id) && heldIds[a.session_id]; });
+  var out = {};
+  ce_live(P.store.all('BatchStudents')).filter(function (x) { return String(x.batch_id) === String(b.id) && x.status !== 'removed'; }).forEach(function (x) {
+    var eligible = held.filter(function (se) { return !(x.status === 'dropped' && x.left_on && ce_dateToUTC(se.date) > ce_dateToUTC(x.left_on)); });
+    var elig = {};
+    eligible.forEach(function (se) { elig[se.id] = true; });
+    var present = att.filter(function (a) { return String(a.student_id) === String(x.student_id) && elig[a.session_id] && (a.status === 'P' || a.status === 'L'); }).length;
+    var pct = eligible.length ? Math.round(present * 100 / eligible.length) : null;
+    var onTrack = x.status !== 'dropped' && pct !== null && pct >= minPct;
+    out[x.student_id] = { enrol_status: x.status, present: present, days: eligible.length, pct: pct, on_track: onTrack, completed: trainingOver && onTrack };
+  });
+  return { students: out, training_over: trainingOver, min_pct: minPct, course: course };
+}
+
+function ce_assessBatch(P, user, p) {
+  ce_require(P, user, 'assessments', 'view');
+  var b = ce_batchFor(P, user, p.batch_id, 'view');
+  var comp = ce_batchCompletion(P, b);
+  var studentsById = {};
+  ce_live(P.store.all('Students')).forEach(function (s) { studentsById[s.id] = s; });
+  var students = Object.keys(comp.students).map(function (id) {
+    var c = comp.students[id];
+    return { student_id: id, name: (studentsById[id] || {}).name || '(deleted)', enrol_status: c.enrol_status, pct: c.pct };
+  }).sort(function (a, c) { return a.name.localeCompare(c.name); });
+  var marks = ce_live(P.store.all('AssessmentMarks')).filter(function (m) { return String(m.batch_id) === String(b.id); });
+  var assessments = ce_live(P.store.all('Assessments')).filter(function (a) { return String(a.batch_id) === String(b.id); })
+    .sort(function (a, c) { return ce_dateToUTC(a.date) - ce_dateToUTC(c.date); })
+    .map(function (a) {
+      var r = ce_clean(a);
+      r.components = ce_assessComponents(a.components);
+      r.marks = {};
+      marks.filter(function (m) { return String(m.assessment_id) === String(a.id); }).forEach(function (m) {
+        r.marks[m.student_id] = { scores: ce_json(m.scores, {}), total: m.total === '' ? null : Number(m.total), pct: m.pct === '' ? null : Number(m.pct), result: m.result, grade: m.grade, absent: ce_true(m.absent) };
+      });
+      var counts = { Pass: 0, Fail: 0, Absent: 0 };
+      Object.keys(r.marks).forEach(function (k) { counts[r.marks[k].result] = (counts[r.marks[k].result] || 0) + 1; });
+      r.counts = counts;
+      return r;
+    });
+  var fin = ce_finalResults(P, b.id);
+  return {
+    batch: { id: b.id, code: b.code, start_date: b.start_date, end_date: b.end_date, status: b.status },
+    students: students, assessments: assessments, final: fin.results, has_final: fin.has_final,
+    grade_bands: ce_gradeBands(P), types: CE_ASSESS_TYPES,
+    can_edit: ce_canAny(P, user, 'assessments', ['create', 'edit'])
+  };
+}
+
+/** p: { assessment_id, rows: [{ student_id, absent, scores: { component: number } }] } — blank row clears the mark. */
+function ce_assessMarks(P, user, p) {
+  ce_requireAny(P, user, 'assessments', ['create', 'edit']);
+  var a = ce_find(P, 'Assessments', p.assessment_id);
+  if (!a) throw ce_err('not_found', 'Assessment not found.');
+  var b = ce_batchFor(P, user, a.batch_id, 'view');
+  if (user.role === 'trainer' && !ce_inScope(P, user, CE_ENTITIES.batches, b)) throw ce_err('forbidden', 'Not your batch.');
+  var comps = ce_assessComponents(a.components);
+  var maxTotal = comps.reduce(function (s, c) { return s + c.max; }, 0);
+  var pass = Number(a.pass_pct === '' ? 40 : a.pass_pct);
+  var bands = ce_gradeBands(P);
+  var enrolled = {};
+  ce_live(P.store.all('BatchStudents')).forEach(function (x) { if (String(x.batch_id) === String(b.id) && x.status !== 'removed') enrolled[x.student_id] = true; });
+  var existing = {};
+  ce_live(P.store.all('AssessmentMarks')).forEach(function (m) { if (String(m.assessment_id) === String(a.id)) existing[m.student_id] = m; });
+  var changed = 0;
+  (p.rows || []).forEach(function (r) {
+    var sid = String(r.student_id || '');
+    if (!enrolled[sid]) throw ce_err('validation', 'Student ' + sid + ' is not in this batch.');
+    var absent = r.absent === true || r.absent === 'true';
+    var scores = {}, total = 0, any = false;
+    comps.forEach(function (c) {
+      var v = r.scores ? r.scores[c.name] : undefined;
+      if (v === undefined || v === null || String(v).trim() === '') return;
+      var n = Number(v);
+      if (isNaN(n) || n < 0) throw ce_err('validation', 'Marks must be numbers (student ' + sid + ', ' + c.name + ').');
+      if (n > c.max) throw ce_err('validation', c.name + ' is out of ' + c.max + ' (student ' + sid + ' has ' + n + ').');
+      scores[c.name] = n; total += n; any = true;
+    });
+    var cur = existing[sid];
+    if (!absent && !any) { // clear
+      if (cur) { P.store.update('AssessmentMarks', cur, { is_deleted: true, updated_at: P.now(), updated_by: user.email }); changed++; }
+      return;
+    }
+    if (!absent && Object.keys(scores).length !== comps.length) throw ce_err('validation', 'Enter every component for student ' + sid + ' (or mark them absent).');
+    var pct = absent ? '' : Math.round(total * 1000 / maxTotal) / 10;
+    var data = {
+      scores: absent ? '' : JSON.stringify(scores), total: absent ? '' : total, max_total: maxTotal, pct: pct,
+      result: absent ? 'Absent' : (pct >= pass ? 'Pass' : 'Fail'), grade: absent ? '' : (pct >= pass ? ce_gradeFor(bands, pct) : 'F'), absent: absent
+    };
+    if (cur) {
+      var same = ['scores', 'total', 'pct', 'result', 'grade'].every(function (k) { return String(cur[k]) === String(data[k]); }) && ce_true(cur.absent) === absent;
+      if (same) return;
+      data.updated_at = P.now(); data.updated_by = user.email;
+      P.store.update('AssessmentMarks', cur, data);
+    } else {
+      var row = { id: P.store.nextId('MRK'), assessment_id: a.id, batch_id: b.id, student_id: sid };
+      Object.keys(data).forEach(function (k) { row[k] = data[k]; });
+      var st = ce_stamp(P, user.email); Object.keys(st).forEach(function (k) { row[k] = st[k]; });
+      P.store.insert('AssessmentMarks', row);
+    }
+    changed++;
+  });
+  if (changed) {
+    var markedNow = ce_live(P.store.all('AssessmentMarks')).filter(function (m) { return String(m.assessment_id) === String(a.id); }).length;
+    if (markedNow && a.status !== 'Done') P.store.update('Assessments', a, { status: 'Done', updated_at: P.now(), updated_by: user.email });
+    ce_audit(P, user.email, 'marks', 'assessments', a.id, 'Marks saved for ' + changed + ' student(s): ' + a.name + ' (' + b.code + ')');
+  }
+  return ce_assessBatch(P, user, { batch_id: b.id });
+}
+
+/** After the pass mark of an assessment changes, recompute results. */
+function ce_assessRepass(P, user, a) {
+  var pass = Number(a.pass_pct === '' ? 40 : a.pass_pct);
+  var bands = ce_gradeBands(P);
+  ce_live(P.store.all('AssessmentMarks')).forEach(function (m) {
+    if (String(m.assessment_id) !== String(a.id) || ce_true(m.absent)) return;
+    var pct = Number(m.pct);
+    P.store.update('AssessmentMarks', m, { result: pct >= pass ? 'Pass' : 'Fail', grade: pct >= pass ? ce_gradeFor(bands, pct) : 'F', updated_at: P.now(), updated_by: user.email });
+  });
+}
+
+/* ---------- Certificates ---------- */
+var CE_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+function ce_verifyCode(P) {
+  var existing = {};
+  ce_live(P.store.all('Certificates')).forEach(function (c) { existing[c.verify_code] = true; });
+  for (var tries = 0; tries < 20; tries++) {
+    var hex = String(P.uuid()).replace(/[^0-9a-f]/gi, '') + String(P.uuid()).replace(/[^0-9a-f]/gi, '');
+    var code = '';
+    for (var i = 0; i < 10; i++) { // uuid bytes mixed with Math.random, so codes stay unguessable on any platform
+      var hb = hex.length >= (i + 1) * 2 ? parseInt(hex.substr(i * 2, 2), 16) : 0;
+      code += CE_CODE_ALPHABET.charAt((hb ^ Math.floor(Math.random() * 256)) % 32);
+    }
+    if (code.length === 10 && !existing[code]) return code;
+  }
+  throw ce_err('error', 'Could not create a verification code. Try again.');
+}
+
+function ce_certEligibility(P, b) {
+  var comp = ce_batchCompletion(P, b);
+  var fin = ce_finalResults(P, b.id);
+  var out = {};
+  Object.keys(comp.students).forEach(function (sid) {
+    var c = comp.students[sid], f = fin.results[sid] || null, reasons = [];
+    if (c.enrol_status === 'dropped') reasons.push('Dropped out');
+    else {
+      if (!comp.training_over) reasons.push('Training days not finished');
+      if (c.pct === null) reasons.push('No attendance yet');
+      else if (c.pct < comp.min_pct) reasons.push('Attendance ' + c.pct + '% is below ' + comp.min_pct + '%');
+      if (fin.has_final) {
+        if (!f) reasons.push('No final assessment result');
+        else if (f.result !== 'Pass') reasons.push('Final assessment: ' + f.result);
+      }
+    }
+    out[sid] = { pct: c.pct, completed: c.completed, final: f, reasons: reasons, eligible: reasons.length === 0, enrol_status: c.enrol_status };
+  });
+  return { students: out, course: comp.course, min_pct: comp.min_pct, training_over: comp.training_over, has_final: fin.has_final };
+}
+
+function ce_certBatch(P, user, p) {
+  ce_require(P, user, 'assessments', 'view');
+  var b = ce_batchFor(P, user, p.batch_id, 'view');
+  var el = ce_certEligibility(P, b);
+  var names = {};
+  ce_live(P.store.all('Students')).forEach(function (s) { names[s.id] = s.name; });
+  var certs = ce_live(P.store.all('Certificates')).filter(function (c) { return String(c.batch_id) === String(b.id); });
+  var students = Object.keys(el.students).map(function (sid) {
+    var e = el.students[sid];
+    var mine = certs.filter(function (c) { return String(c.student_id) === String(sid); });
+    var active = mine.filter(function (c) { return c.status !== 'Revoked'; })[0];
+    return {
+      student_id: sid, name: names[sid] || '(deleted)', enrol_status: e.enrol_status, pct: e.pct, final: e.final, reasons: e.reasons, eligible: e.eligible,
+      certificate: active ? ce_clean(active) : null, revoked: mine.filter(function (c) { return c.status === 'Revoked'; }).map(ce_clean)
+    };
+  }).sort(function (a, c) { return a.name.localeCompare(c.name); });
+  return {
+    batch: { id: b.id, code: b.code }, issuer: el.course.certificate_issuer || 'Self', body: el.course.certificate_body || '',
+    min_pct: el.min_pct, training_over: el.training_over, has_final: el.has_final, students: students,
+    can_issue: ce_can(P, user, 'assessments', 'create') && user.role !== 'trainer',
+    can_override: user.role === 'super_admin', can_revoke: user.role === 'super_admin' || ce_can(P, user, 'assessments', 'delete')
+  };
+}
+
+/** p: { batch_id, student_ids, override_reason, site_url } */
+function ce_certIssue(P, user, p) {
+  ce_require(P, user, 'assessments', 'create');
+  if (user.role === 'trainer') throw ce_err('forbidden', 'Certificates are issued by the office.');
+  var b = ce_batchFor(P, user, p.batch_id, 'view');
+  var course = ce_find(P, 'Courses', b.course_id) || {};
+  if (course.certificate_issuer === 'External') throw ce_err('validation', 'Certificates for this course are issued by ' + (course.certificate_body || 'an external body') + '. Record their certificate numbers in the Results tab.');
+  var el = ce_certEligibility(P, b);
+  var ids = (p.student_ids || []).map(String);
+  if (!ids.length) throw ce_err('validation', 'Choose at least one student.');
+  ids.forEach(function (sid) { if (!el.students[sid]) throw ce_err('validation', 'Student ' + sid + ' is not in this batch.'); });
+  var override = String(p.override_reason || '').trim();
+  var blocked = ids.filter(function (sid) { return !el.students[sid].eligible; });
+  if (blocked.length) {
+    if (user.role !== 'super_admin' || !override) {
+      throw ce_err('not_eligible', blocked.length + ' student(s) are not eligible yet: ' + blocked.map(function (sid) { return sid + ' (' + el.students[sid].reasons.join(', ') + ')'; }).join('; ') + '.');
+    }
+    if (blocked.some(function (sid) { return el.students[sid].enrol_status === 'dropped'; })) throw ce_err('validation', 'Dropped-out students cannot get a certificate.');
+  }
+  var s = ce_settingsMap(P);
+  if (!s.public_site_url && p.site_url && /^https:\/\//.test(String(p.site_url))) {
+    var row0 = P.store.all('Settings').filter(function (r) { return r.key === 'public_site_url'; })[0];
+    if (row0) P.store.update('Settings', row0, { value: String(p.site_url) }); else P.store.insert('Settings', { key: 'public_site_url', value: String(p.site_url) });
+  }
+  var prefix = String(s.certificate_prefix || 'CERT').trim();
+  var year = ce_localToday(P).slice(0, 4);
+  var stem = prefix + '/' + year + '/';
+  var students = {};
+  ce_live(P.store.all('Students')).forEach(function (x) { students[x.id] = x; });
+  var project = ce_find(P, 'Projects', b.project_id) || {};
+  var out = [];
+  ids.forEach(function (sid) {
+    var cur = ce_live(P.store.all('Certificates')).filter(function (c) { return String(c.batch_id) === String(b.id) && String(c.student_id) === sid && c.status !== 'Revoked'; })[0];
+    if (cur) { out.push(cur); return; }
+    var n = P.store.all('Certificates').filter(function (c) { return String(c.cert_no).indexOf(stem) === 0; }).length + 1;
+    var e = el.students[sid];
+    var row = {
+      id: P.store.nextId('CRT'), cert_no: stem + ce_pad(n, 5), verify_code: ce_verifyCode(P), student_id: sid, batch_id: b.id, centre_id: b.centre_id,
+      course_id: b.course_id, project_id: b.project_id, student_name: (students[sid] || {}).name || '', guardian_name: (students[sid] || {}).guardian_name || '',
+      course_name: course.name || '', start_date: b.start_date, end_date: b.end_date || '', attendance_pct: e.pct === null ? '' : e.pct,
+      grade: e.final ? e.final.grade : '', result: e.final ? e.final.result : (e.completed ? 'Completed' : ''),
+      issued_on: ce_localToday(P), issued_by: user.email, file_id: '', status: 'Issued', revoked_reason: '',
+      override_reason: e.eligible ? '' : override + ' | Not met: ' + e.reasons.join(', '), project_code: project.code || ''
+    };
+    var st = ce_stamp(P, user.email); Object.keys(st).forEach(function (k) { row[k] = st[k]; });
+    P.store.insert('Certificates', row);
+    ce_audit(P, user.email, 'issue', 'certificates', row.id, 'Certificate ' + row.cert_no + ' issued to ' + row.student_name + ' (' + b.code + ')' + (row.override_reason ? ' WITH OVERRIDE' : ''));
+    out.push(row);
+  });
+  return { certificates: out.map(function (c) { return ce_certRender(P, c, p.site_url); }) };
+}
+
+function ce_certFor(P, user, id) {
+  var c = ce_find(P, 'Certificates', id);
+  if (!c) throw ce_err('not_found', 'Certificate not found.');
+  ce_batchFor(P, user, c.batch_id, 'view');
+  return c;
+}
+
+/** Everything needed to print a certificate (the HTML is built in the browser). */
+function ce_certRender(P, c, siteUrl) {
+  var s = ce_settingsMap(P);
+  var course = ce_find(P, 'Courses', c.course_id) || {};
+  var centre = ce_find(P, 'Centres', c.centre_id) || {};
+  var project = ce_find(P, 'Projects', c.project_id) || {};
+  var base = String(s.public_site_url || siteUrl || '');
+  if (base && !/\/$/.test(base)) base += '/';
+  var url = (base || '') + 'verify.html?c=' + c.verify_code;
+  return {
+    id: c.id, cert_no: c.cert_no, verify_code: c.verify_code, verify_url: url, qr: 'data:image/png;base64,' + ce_qrPngBase64(url, 5),
+    student_name: c.student_name, guardian_name: c.guardian_name, course_name: c.course_name || course.name,
+    hours: Number(course.duration_days || 0) * Number(course.hours_per_day || 0) || '', duration_days: course.duration_days || '',
+    start_date: c.start_date, end_date: c.end_date, attendance_pct: c.attendance_pct, grade: c.grade, result: c.result,
+    centre_name: centre.name || '', district: centre.district || '', project_name: project.name || '', funder: project.funder || '',
+    issued_on: c.issued_on, status: c.status, file_id: c.file_id,
+    org: { name: s.org_name, tagline: s.org_tagline, address: s.org_address, website: s.org_website, phone: s.org_phone, email: s.org_email,
+      signatory_name: s.signatory_name, signatory_designation: s.signatory_designation }
+  };
+}
+
+function ce_certData(P, user, p) {
+  ce_require(P, user, 'assessments', 'view');
+  return ce_certRender(P, ce_certFor(P, user, p.certificate_id), p.site_url);
+}
+
+/** p: { certificate_id, html } — store the PDF in Drive (Centres/X/Batches/Y/Certificates). */
+function ce_certFile(P, user, p) {
+  ce_require(P, user, 'assessments', 'create');
+  var c = ce_certFor(P, user, p.certificate_id);
+  if (c.status === 'Revoked') throw ce_err('validation', 'This certificate was revoked.');
+  var html = String(p.html || '');
+  if (html.length < 300) throw ce_err('validation', 'Certificate content missing.');
+  if (html.length > 5000000) throw ce_err('validation', 'Certificate is too large.');
+  var b = ce_find(P, 'Batches', c.batch_id) || {};
+  var centre = ce_find(P, 'Centres', c.centre_id) || {};
+  var fileId = P.drive.saveHtmlAsPdf(['Centres', centre.code || 'NA', 'Batches', b.code || c.batch_id, 'Certificates'], String(c.cert_no).replace(/\//g, '-') + ' ' + c.student_name + '.pdf', html);
+  P.store.update('Certificates', c, { file_id: fileId || '', updated_at: P.now(), updated_by: user.email });
+  return ce_clean(ce_find(P, 'Certificates', c.id));
+}
+
+function ce_certDownload(P, user, p) {
+  ce_require(P, user, 'assessments', 'view');
+  var c = ce_certFor(P, user, p.certificate_id);
+  if (user.role === 'viewer' && !ce_true(user.can_download_reports)) throw ce_err('forbidden', 'Your account cannot download files.');
+  if (!c.file_id) throw ce_err('not_found', 'No PDF stored for this certificate yet.');
+  return { name: String(c.cert_no).replace(/\//g, '-') + '.pdf', mime: 'application/pdf', data: P.drive.readFile(c.file_id) };
+}
+
+function ce_certRevoke(P, user, p) {
+  if (user.role !== 'super_admin') ce_require(P, user, 'assessments', 'delete');
+  var c = ce_certFor(P, user, p.certificate_id);
+  var reason = String(p.reason || '').trim();
+  if (!reason) throw ce_err('validation', 'Give the reason for revoking.');
+  if (c.status === 'Revoked') return ce_clean(c);
+  P.store.update('Certificates', c, { status: 'Revoked', revoked_reason: reason, updated_at: P.now(), updated_by: user.email });
+  ce_audit(P, user.email, 'revoke', 'certificates', c.id, 'Certificate ' + c.cert_no + ' revoked: ' + reason);
+  return ce_clean(ce_find(P, 'Certificates', c.id));
+}
+
+/** Certificate register across batches the user can see. p: { batch_id?, q? } */
+function ce_certList(P, user, p) {
+  ce_require(P, user, 'assessments', 'view');
+  var batches = {};
+  ce_live(P.store.all('Batches')).forEach(function (b) { if (ce_inScope(P, user, CE_ENTITIES.batches, b)) batches[b.id] = b; });
+  var q = String(p.q || '').toLowerCase().trim();
+  return ce_live(P.store.all('Certificates')).filter(function (c) {
+    if (!batches[c.batch_id]) return false;
+    if (p.batch_id && String(c.batch_id) !== String(p.batch_id)) return false;
+    return !q || [c.cert_no, c.student_name, c.verify_code, c.course_name].join(' ').toLowerCase().indexOf(q) !== -1;
+  }).map(function (c) { var r = ce_clean(c); r.batch_code = batches[c.batch_id].code; return r; })
+    .sort(function (a, b) { return String(b.cert_no).localeCompare(String(a.cert_no)); });
+}
+
+/** Public check (no sign-in) by verification code. Shows only what is printed on the certificate. */
+function ce_publicVerify(P, p) {
+  var code = String(p.code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  var s = ce_settingsMap(P);
+  if (code.length !== 10) return { found: false, org: s.org_name };
+  var c = ce_live(P.store.all('Certificates')).filter(function (x) { return x.verify_code === code; })[0];
+  if (!c) return { found: false, org: s.org_name };
+  var centre = ce_find(P, 'Centres', c.centre_id) || {};
+  return {
+    found: true, valid: c.status !== 'Revoked', status: c.status, cert_no: c.cert_no, student_name: c.student_name, course_name: c.course_name,
+    start_date: c.start_date, end_date: c.end_date, centre: centre.name || '', district: centre.district || '', grade: c.grade, issued_on: c.issued_on,
+    org: s.org_name, org_website: s.org_website
+  };
+}
+
+/* ---------- QR code (byte mode, error correction M, versions 1–10) + PNG ---------- */
+// [ec codewords per block, blocks in group 1, data codewords each, blocks in group 2, data codewords each]
+var CE_QR_M = [null, [10, 1, 16, 0, 0], [16, 1, 28, 0, 0], [26, 1, 44, 0, 0], [18, 2, 32, 0, 0], [24, 2, 43, 0, 0],
+  [16, 4, 27, 0, 0], [18, 4, 31, 0, 0], [22, 2, 38, 2, 39], [22, 3, 36, 2, 37], [26, 4, 43, 1, 44]];
+var CE_QR_ALIGN = [null, [], [6, 18], [6, 22], [6, 26], [6, 30], [6, 34], [6, 22, 38], [6, 24, 42], [6, 26, 46], [6, 28, 50]];
+
+function ce_gfMul(x, y) {
+  var z = 0;
+  for (var i = 7; i >= 0; i--) { z = (z << 1) ^ ((z >>> 7) * 0x11D); z ^= ((y >>> i) & 1) * x; }
+  return z & 0xFF;
+}
+function ce_rsDivisor(degree) {
+  var r = [];
+  for (var i = 0; i < degree - 1; i++) r.push(0);
+  r.push(1);
+  var root = 1;
+  for (i = 0; i < degree; i++) {
+    for (var j = 0; j < r.length; j++) { r[j] = ce_gfMul(r[j], root); if (j + 1 < r.length) r[j] ^= r[j + 1]; }
+    root = ce_gfMul(root, 0x02);
+  }
+  return r;
+}
+function ce_rsRemainder(data, div) {
+  var r = div.map(function () { return 0; });
+  data.forEach(function (b) {
+    var f = b ^ r.shift();
+    r.push(0);
+    div.forEach(function (c, i) { r[i] ^= ce_gfMul(c, f); });
+  });
+  return r;
+}
+function ce_utf8(str) {
+  var out = [];
+  for (var i = 0; i < str.length; i++) {
+    var c = str.charCodeAt(i);
+    if (c >= 0xD800 && c <= 0xDBFF && i + 1 < str.length) { c = 0x10000 + ((c - 0xD800) << 10) + (str.charCodeAt(++i) - 0xDC00); }
+    if (c < 0x80) out.push(c);
+    else if (c < 0x800) out.push(0xC0 | (c >> 6), 0x80 | (c & 63));
+    else if (c < 0x10000) out.push(0xE0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+    else out.push(0xF0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+  }
+  return out;
+}
+
+/** Returns a square matrix of booleans (true = dark). */
+function ce_qrMatrix(text) {
+  var bytes = ce_utf8(String(text)), ver, spec, dataCw, ccBits;
+  for (ver = 1; ver <= 10; ver++) {
+    spec = CE_QR_M[ver];
+    dataCw = spec[1] * spec[2] + spec[3] * spec[4];
+    ccBits = ver < 10 ? 8 : 16;
+    if (4 + ccBits + bytes.length * 8 <= dataCw * 8) break;
+  }
+  if (ver > 10) throw ce_err('validation', 'Text is too long for a QR code.');
+  var bits = [];
+  var put = function (v, n) { for (var i = n - 1; i >= 0; i--) bits.push((v >>> i) & 1); };
+  put(4, 4); put(bytes.length, ccBits);
+  bytes.forEach(function (b) { put(b, 8); });
+  var cap = dataCw * 8;
+  put(0, Math.min(4, cap - bits.length));
+  while (bits.length % 8) bits.push(0);
+  for (var pad = 0xEC; bits.length < cap; pad ^= 0xEC ^ 0x11) put(pad, 8);
+  var data = [];
+  for (var i = 0; i < bits.length; i += 8) { var v = 0; for (var j = 0; j < 8; j++) v = (v << 1) | bits[i + j]; data.push(v); }
+
+  var div = ce_rsDivisor(spec[0]), blocks = [], k = 0;
+  for (i = 0; i < spec[1] + spec[3]; i++) {
+    var len = i < spec[1] ? spec[2] : spec[4];
+    var d = data.slice(k, k + len); k += len;
+    blocks.push({ d: d, e: ce_rsRemainder(d, div) });
+  }
+  var all = [], maxLen = Math.max(spec[2], spec[4]);
+  for (i = 0; i < maxLen; i++) blocks.forEach(function (b) { if (i < b.d.length) all.push(b.d[i]); });
+  for (i = 0; i < spec[0]; i++) blocks.forEach(function (b) { all.push(b.e[i]); });
+
+  var size = ver * 4 + 17, m = [], fn = [];
+  for (i = 0; i < size; i++) { m.push([]); fn.push([]); for (j = 0; j < size; j++) { m[i].push(false); fn[i].push(false); } }
+  var set = function (x, y, dark) { m[y][x] = !!dark; fn[y][x] = true; };
+  for (i = 0; i < size; i++) { set(6, i, i % 2 === 0); set(i, 6, i % 2 === 0); }
+  var finder = function (x, y) {
+    for (var dy = -4; dy <= 4; dy++) for (var dx = -4; dx <= 4; dx++) {
+      var dist = Math.max(Math.abs(dx), Math.abs(dy)), xx = x + dx, yy = y + dy;
+      if (xx >= 0 && xx < size && yy >= 0 && yy < size) set(xx, yy, dist !== 2 && dist !== 4);
+    }
+  };
+  finder(3, 3); finder(size - 4, 3); finder(3, size - 4);
+  var al = CE_QR_ALIGN[ver], na = al.length;
+  for (i = 0; i < na; i++) for (j = 0; j < na; j++) {
+    if ((i === 0 && j === 0) || (i === 0 && j === na - 1) || (i === na - 1 && j === 0)) continue;
+    for (var ady = -2; ady <= 2; ady++) for (var adx = -2; adx <= 2; adx++) set(al[i] + adx, al[j] + ady, Math.max(Math.abs(adx), Math.abs(ady)) !== 1);
+  }
+  var drawFormat = function (mask) {
+    var dat = (0 << 3) | mask, rem = dat; // ECC level M = 00
+    for (var q = 0; q < 10; q++) rem = (rem << 1) ^ ((rem >>> 9) * 0x537);
+    var f = ((dat << 10) | rem) ^ 0x5412;
+    var bit = function (n) { return ((f >>> n) & 1) === 1; };
+    for (q = 0; q <= 5; q++) set(8, q, bit(q));
+    set(8, 7, bit(6)); set(8, 8, bit(7)); set(7, 8, bit(8));
+    for (q = 9; q < 15; q++) set(14 - q, 8, bit(q));
+    for (q = 0; q < 8; q++) set(size - 1 - q, 8, bit(q));
+    for (q = 8; q < 15; q++) set(8, size - 15 + q, bit(q));
+    set(8, size - 8, true);
+  };
+  drawFormat(0);
+  if (ver >= 7) {
+    var rem = ver;
+    for (i = 0; i < 12; i++) rem = (rem << 1) ^ ((rem >>> 11) * 0x1F25);
+    var vb = (ver << 12) | rem;
+    for (i = 0; i < 18; i++) {
+      var bt = ((vb >>> i) & 1) === 1, a = size - 11 + (i % 3), b2 = Math.floor(i / 3);
+      set(a, b2, bt); set(b2, a, bt);
+    }
+  }
+  // data bits in the zig-zag order
+  var bi = 0;
+  for (var right = size - 1; right >= 1; right -= 2) {
+    if (right === 6) right = 5;
+    for (var vert = 0; vert < size; vert++) for (j = 0; j < 2; j++) {
+      var x = right - j, upward = ((right + 1) & 2) === 0, y = upward ? size - 1 - vert : vert;
+      if (!fn[y][x] && bi < all.length * 8) { m[y][x] = ((all[bi >>> 3] >>> (7 - (bi & 7))) & 1) === 1; bi++; }
+    }
+  }
+  var maskFn = [
+    function (x, y) { return (x + y) % 2 === 0; }, function (x, y) { return y % 2 === 0; }, function (x) { return x % 3 === 0; },
+    function (x, y) { return (x + y) % 3 === 0; }, function (x, y) { return (Math.floor(x / 3) + Math.floor(y / 2)) % 2 === 0; },
+    function (x, y) { return x * y % 2 + x * y % 3 === 0; }, function (x, y) { return (x * y % 2 + x * y % 3) % 2 === 0; },
+    function (x, y) { return ((x + y) % 2 + x * y % 3) % 2 === 0; }
+  ];
+  var applyMask = function (mk) {
+    for (var yy = 0; yy < size; yy++) for (var xx = 0; xx < size; xx++) if (!fn[yy][xx] && maskFn[mk](xx, yy)) m[yy][xx] = !m[yy][xx];
+  };
+  var penalty = function () {
+    var pen = 0, dark = 0, yy, xx;
+    for (yy = 0; yy < size; yy++) {
+      var runR = 1, runC = 1;
+      for (xx = 0; xx < size; xx++) {
+        if (m[yy][xx]) dark++;
+        if (xx > 0) {
+          if (m[yy][xx] === m[yy][xx - 1]) { runR++; if (runR === 5) pen += 3; else if (runR > 5) pen++; } else runR = 1;
+          if (m[xx][yy] === m[xx - 1][yy]) { runC++; if (runC === 5) pen += 3; else if (runC > 5) pen++; } else runC = 1;
+        }
+        if (xx > 0 && yy > 0 && m[yy][xx] === m[yy][xx - 1] && m[yy][xx] === m[yy - 1][xx] && m[yy][xx] === m[yy - 1][xx - 1]) pen += 3;
+      }
+    }
+    var total = size * size;
+    pen += Math.floor(Math.abs(dark * 20 - total * 10) / total) * 10;
+    return pen;
+  };
+  var best = 0, bestPen = Infinity;
+  for (var mk = 0; mk < 8; mk++) {
+    applyMask(mk); drawFormat(mk);
+    var pn = penalty();
+    if (pn < bestPen) { bestPen = pn; best = mk; }
+    applyMask(mk); // undo
+  }
+  applyMask(best); drawFormat(best);
+  return m;
+}
+
+var CE_CRC_TABLE = null;
+function ce_crc32(bytes, start, end) {
+  if (!CE_CRC_TABLE) {
+    CE_CRC_TABLE = [];
+    for (var n = 0; n < 256; n++) { var c = n; for (var k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; CE_CRC_TABLE.push(c >>> 0); }
+  }
+  var crc = 0xFFFFFFFF;
+  for (var i = start; i < end; i++) crc = CE_CRC_TABLE[(crc ^ bytes[i]) & 0xFF] ^ (crc >>> 8);
+  return (crc ^ 0xFFFFFFFF) >>> 0;
+}
+var CE_B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+function ce_base64(bytes) {
+  var out = '';
+  for (var i = 0; i < bytes.length; i += 3) {
+    var a = bytes[i], b = i + 1 < bytes.length ? bytes[i + 1] : 0, c = i + 2 < bytes.length ? bytes[i + 2] : 0;
+    out += CE_B64.charAt(a >> 2) + CE_B64.charAt(((a & 3) << 4) | (b >> 4)) +
+      (i + 1 < bytes.length ? CE_B64.charAt(((b & 15) << 2) | (c >> 6)) : '=') + (i + 2 < bytes.length ? CE_B64.charAt(c & 63) : '=');
+  }
+  return out;
+}
+
+/** 1-bit greyscale PNG of the QR code, `scale` pixels per module, 4-module quiet zone. Returns base64. */
+function ce_qrPngBase64(text, scale) {
+  var m = ce_qrMatrix(text), n = m.length, s = scale || 4, quiet = 4;
+  var w = (n + quiet * 2) * s, rowBytes = Math.ceil(w / 8);
+  var raw = [];
+  for (var py = 0; py < w; py++) {
+    raw.push(0); // filter: none
+    var my = Math.floor(py / s) - quiet;
+    for (var bx = 0; bx < rowBytes; bx++) {
+      var byte = 0;
+      for (var bit = 0; bit < 8; bit++) {
+        var px = bx * 8 + bit, mx = Math.floor(px / s) - quiet;
+        var dark = px < w && my >= 0 && my < n && mx >= 0 && mx < n && m[my][mx];
+        byte = (byte << 1) | (dark ? 0 : 1);
+      }
+      raw.push(byte);
+    }
+  }
+  // zlib stream with stored (uncompressed) blocks
+  var z = [0x78, 0x01];
+  for (var off = 0; off < raw.length || off === 0; off += 65535) {
+    var len = Math.min(65535, raw.length - off), last = off + len >= raw.length;
+    z.push(last ? 1 : 0, len & 0xFF, len >> 8, (~len) & 0xFF, ((~len) >> 8) & 0xFF);
+    for (var q = 0; q < len; q++) z.push(raw[off + q]);
+    if (last) break;
+  }
+  var a1 = 1, a2 = 0;
+  for (q = 0; q < raw.length; q++) { a1 = (a1 + raw[q]) % 65521; a2 = (a2 + a1) % 65521; }
+  z.push((a2 >> 8) & 0xFF, a2 & 0xFF, (a1 >> 8) & 0xFF, a1 & 0xFF);
+  var png = [137, 80, 78, 71, 13, 10, 26, 10];
+  var u32 = function (v) { return [(v >>> 24) & 0xFF, (v >>> 16) & 0xFF, (v >>> 8) & 0xFF, v & 0xFF]; };
+  var chunk = function (type, body) {
+    var start = png.length + 4;
+    png.push.apply(png, u32(body.length));
+    for (var t = 0; t < 4; t++) png.push(type.charCodeAt(t));
+    for (t = 0; t < body.length; t++) png.push(body[t]);
+    png.push.apply(png, u32(ce_crc32(png, start, png.length)));
+  };
+  chunk('IHDR', u32(w).concat(u32(w), [1, 0, 0, 0, 0]));
+  chunk('IDAT', z);
+  chunk('IEND', []);
+  return ce_base64(png);
 }
 
 /* ====================================================================== */
@@ -2519,6 +3177,7 @@ function ce_route(P, req) {
   if (a === 'ping') return { version: CE_VERSION, time: P.now() };
   if (a === 'auth.login') return ce_login(P, p);
   if (a === 'public.enquiry') return P.lock(function () { return ce_publicEnquiry(P, p); });
+  if (a === 'public.verify') return ce_publicVerify(P, p);
   if (a === 'public.config') return { enquiry_open: String(ce_settingsMap(P).public_enquiry_enabled || '').toLowerCase() === 'yes', org: ce_settingsMap(P).org_name };
   var user = ce_sessionUser(P, req.token);
   var locked = function (fn) { return P.lock(fn); };
@@ -2569,6 +3228,15 @@ function ce_route(P, req) {
     case 'notes.add': return locked(function () { return ce_notesAdd(P, user, p); });
     case 'enquiry.convert': return locked(function () { return ce_enquiryConvert(P, user, p); });
     case 'counts.mine': return ce_myCounts(P, user);
+    case 'assess.batch': return ce_assessBatch(P, user, p);
+    case 'assess.marks': return locked(function () { return ce_assessMarks(P, user, p); });
+    case 'cert.batch': return ce_certBatch(P, user, p);
+    case 'cert.issue': return locked(function () { return ce_certIssue(P, user, p); });
+    case 'cert.data': return ce_certData(P, user, p);
+    case 'cert.file': return locked(function () { return ce_certFile(P, user, p); });
+    case 'cert.download': return ce_certDownload(P, user, p);
+    case 'cert.revoke': return locked(function () { return ce_certRevoke(P, user, p); });
+    case 'cert.list': return ce_certList(P, user, p);
     case 'users.directory': // names of active users for assignment pickers (no emails or roles)
       return ce_live(P.store.all('Users')).filter(function (u) { return ce_true(u.active); }).map(function (u) { return { id: u.id, name: u.name, role: u.role }; });
     case 'finance.overview': return ce_finOverview(P, user, p);
@@ -2664,7 +3332,8 @@ var CE_SEED_SETTINGS = {
   org_phone: '', org_email: '', org_website: '', org_pan: '', org_gstin: '',
   signatory_name: '', signatory_designation: 'Authorized Signatory',
   attendance_min_pct: '80', photos_min_per_day: '2', session_hours: '6',
-  bill_prefix: 'BEG-BILL', bank_details: '', public_enquiry_enabled: 'no'
+  bill_prefix: 'BEG-BILL', bank_details: '', public_enquiry_enabled: 'no',
+    certificate_prefix: 'BEG-CERT', grade_bands: 'A+:90, A:80, B:65, C:50, D:40', public_site_url: ''
 };
 
 /**

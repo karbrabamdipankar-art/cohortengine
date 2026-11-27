@@ -119,7 +119,9 @@ export function renderReport(d, opts = {}) {
 
   /* Certification */
   sections.push(sec('Assessment & certification', `<p>Certificates for this course are issued by ${d.course.certificate_issuer === 'External' ? esc(d.course.certificate_body || 'an external body') : esc(d.org.name || 'the training organisation')}. ${s.training_over ? `Participants meeting the minimum attendance of ${d.course.min_attendance_pct}% and completing the course: <b>${s.completed}</b>.` : `Training is still in progress; ${s.on_track} participant(s) are currently at or above the ${d.course.min_attendance_pct}% attendance minimum.`}</p>
-    <p class="muted">Certificate numbers will be listed here once certificates are issued.</p>`));
+    ${d.students.some((p) => p.assessment || p.certificate)
+      ? `<p>Final assessment: <b>${d.students.filter((p) => p.assessment?.result === 'Pass').length}</b> passed, ${d.students.filter((p) => p.assessment?.result === 'Fail').length} failed, ${d.students.filter((p) => p.assessment?.result === 'Absent').length} absent. Certificates issued: <b>${d.students.filter((p) => p.certificate).length}</b>.</p>` + table(['Name', 'Final assessment', 'Score', 'Result', 'Grade', 'Certificate no.', 'Issued on'], d.students.map((p) => `<tr><td>${esc(p.name)}</td><td>${esc(p.assessment?.name || '')}</td><td>${p.assessment && p.assessment.pct !== null ? p.assessment.pct + '%' : ''}</td><td>${esc(p.assessment?.result || '')}</td><td>${esc(p.assessment?.grade || '')}</td><td>${esc(p.certificate?.cert_no || '')}</td><td>${p.certificate ? dt(p.certificate.issued_on) : ''}</td></tr>`), 'small')
+      : '<p class="muted">No assessment results or certificates recorded yet.</p>'}`));
 
   /* Drop-outs */
   const drops = d.students.filter((p) => p.enrol_status === 'dropped');

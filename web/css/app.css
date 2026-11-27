@@ -415,3 +415,7 @@ td.due-over, .due-over { color: #c21b16; font-weight: 600; }
 .work-row:hover { background: #f5f7f8; }
 .work-n { min-width: 34px; text-align: center; font-size: 18px; font-weight: 700; color: var(--blue); }
 .work-n.bad { color: #c21b16; }
+
+/* 2a: marks grid */
+.marks .input { height: 32px; }
+.input.invalid { border-color: #ff5752; background: #fff3f3; }

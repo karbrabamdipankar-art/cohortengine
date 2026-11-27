@@ -369,6 +369,62 @@ ok(call(TB, 'entity.list', { entity: 'complaints' }).data.length === 0, 'other t
 const rpc = call(A, 'report.data', { batch_id: b1.data.id }).data.complaints;
 ok(rpc.length === 2 && rpc.some((c) => /withheld/.test(c.category)), 'Final Report lists complaints, sensitive one withheld');
 
+// ---------- 2a: assessments & certificates ----------
+const comps = JSON.stringify([{ name: 'Theory', max: 50 }, { name: 'Practical', max: 50 }]);
+ok(call(A, 'entity.save', { entity: 'assessments', record: { batch_id: bm.id, name: 'Bad', date: '2026-12-21', components: JSON.stringify([{ name: 'X', max: 0 }]) } }).error.code === 'validation', 'component max must be > 0');
+ok(call(TB, 'entity.save', { entity: 'assessments', record: { batch_id: bm.id, name: 'Final', date: '2026-12-21', components: comps } }).ok === false, 'other trainer cannot add assessment to my batch');
+const asm = call(TA, 'entity.save', { entity: 'assessments', record: { batch_id: bm.id, name: 'Final test', date: '2026-12-21', components: comps } });
+ok(asm.ok && asm.data.type === 'Final' && asm.data.pass_pct === 40 && asm.data.centre_id === shl.id && asm.data.status === 'Planned', 'trainer creates final assessment with defaults');
+ok(call(TB, 'entity.list', { entity: 'assessments' }).data.length === 0 && call(TA, 'entity.list', { entity: 'assessments' }).data.length === 1, 'assessments scoped to trainer batches');
+let ab = call(M, 'assess.batch', { batch_id: bm.id }).data;
+ok(ab.students.length === 1 && ab.assessments[0].components.length === 2 && ab.has_final, 'assess.batch returns roster + components');
+let cb = call(M, 'cert.batch', { batch_id: bm.id }).data;
+ok(!cb.students[0].eligible && /No final assessment result/.test(cb.students[0].reasons.join()), 'not eligible until final result');
+ok(/out of 50/.test(call(TA, 'assess.marks', { assessment_id: asm.data.id, rows: [{ student_id: sx.id, scores: { Theory: 60, Practical: 10 } }] }).error.message), 'marks above max rejected');
+ok(/every component/.test(call(TA, 'assess.marks', { assessment_id: asm.data.id, rows: [{ student_id: sx.id, scores: { Theory: 10 } }] }).error.message), 'all components needed');
+ab = call(TA, 'assess.marks', { assessment_id: asm.data.id, rows: [{ student_id: sx.id, scores: { Theory: 10, Practical: 5 } }] }).data;
+let mk = ab.assessments[0].marks[sx.id];
+ok(mk.total === 15 && mk.pct === 15 && mk.result === 'Fail' && mk.grade === 'F' && ab.assessments[0].status === 'Done', 'fail recorded, assessment done');
+ok(/Final assessment: Fail/.test(call(M, 'cert.batch', { batch_id: bm.id }).data.students[0].reasons.join()), 'failed student not eligible');
+const rt = call(M, 'entity.save', { entity: 'assessments', record: { batch_id: bm.id, name: 'Re-test', type: 'Re-test', date: '2026-12-22', components: comps } }).data;
+ab = call(M, 'assess.marks', { assessment_id: rt.id, rows: [{ student_id: sx.id, scores: { Theory: '42', Practical: '41.5' } }] }).data;
+ok(ab.final[sx.id].result === 'Pass' && ab.final[sx.id].grade === 'A' && ab.final[sx.id].pct === 83.5, 're-test pass overrides earlier fail, grade A');
+ok(/components cannot change/.test(call(M, 'entity.save', { entity: 'assessments', record: { id: rt.id, components: JSON.stringify([{ name: 'All', max: 100 }]) } }).error.message), 'components locked once marked');
+call(M, 'entity.save', { entity: 'assessments', record: { id: rt.id, pass_pct: 90 } });
+ok(call(M, 'assess.batch', { batch_id: bm.id }).data.final[sx.id].result === 'Fail', 'changing pass mark recomputes results');
+call(M, 'entity.save', { entity: 'assessments', record: { id: rt.id, pass_pct: 40 } });
+cb = call(M, 'cert.batch', { batch_id: bm.id }).data;
+ok(cb.students[0].eligible && cb.can_issue && !cb.can_override, 'eligible after passing; manager can issue, not override');
+ok(call(TA, 'cert.issue', { batch_id: bm.id, student_ids: [sx.id] }).error.code === 'forbidden', 'trainer cannot issue certificates');
+const iss = call(M, 'cert.issue', { batch_id: bm.id, student_ids: [sx.id], site_url: 'https://example.org/app/' });
+const cert = iss.data && iss.data.certificates[0];
+ok(iss.ok && /^BEG-CERT\/2026\/00001$/.test(cert.cert_no) && /^[A-Z2-9]{10}$/.test(cert.verify_code), 'certificate numbered BEG-CERT/2026/00001 with 10-char code');
+ok(cert.verify_url === 'https://example.org/app/verify.html?c=' + cert.verify_code && cert.qr.startsWith('data:image/png;base64,iVBORw0KGgo'), 'verify URL + QR PNG');
+ok(cert.grade === 'A' && cert.student_name === 'Zed Complete' && cert.course_name === 'Mini' && cert.attendance_pct === 100, 'certificate snapshot');
+ok(call(M, 'cert.issue', { batch_id: bm.id, student_ids: [sx.id] }).data.certificates[0].cert_no === cert.cert_no, 'issuing again returns the same certificate');
+const notEl = call(M, 'cert.issue', { batch_id: b1.data.id, student_ids: [rosterIds[0]] });
+ok(notEl.error.code === 'not_eligible' && /not finished/.test(notEl.error.message), 'unfinished batch blocked');
+ok(call(M, 'cert.issue', { batch_id: b1.data.id, student_ids: [rosterIds[0]], override_reason: 'x' }).error.code === 'not_eligible', 'manager cannot override');
+const ov = call(A, 'cert.issue', { batch_id: b1.data.id, student_ids: [rosterIds[0]], override_reason: 'Department asked early' }).data.certificates[0];
+ok(/00002$/.test(ov.cert_no) && /Department asked early/.test(P.tables.Certificates.find((c) => c.id === ov.id).override_reason), 'super admin override recorded');
+const fl = call(M, 'cert.file', { certificate_id: cert.id, html: '<html>' + 'x'.repeat(400) + '</html>' }).data;
+ok(P.drive.files[fl.file_id].path === 'Centres/SHL/Batches/JRP-2026-SHL-03/Certificates' && /^BEG-CERT-2026-00001 Zed Complete\.pdf$/.test(P.drive.files[fl.file_id].name), 'certificate PDF filed in batch folder');
+ok(call(M, 'cert.download', { certificate_id: cert.id }).data.name === 'BEG-CERT-2026-00001.pdf', 'download');
+let pv = call(null, 'public.verify', { code: cert.verify_code.toLowerCase() }).data;
+ok(pv.found && pv.valid && pv.student_name === 'Zed Complete' && pv.grade === 'A' && !('student_id' in pv) && !('phone' in pv), 'public verify shows certificate (case-insensitive), nothing private');
+ok(call(null, 'public.verify', { code: 'ZZZZZZZZZZ' }).data.found === false, 'unknown code not found');
+ok(call(A, 'cert.revoke', { certificate_id: cert.id, reason: '' }).error.code === 'validation', 'revoke needs a reason');
+ok(call(M, 'cert.revoke', { certificate_id: cert.id, reason: 'x' }).error.code === 'forbidden', 'manager without delete right cannot revoke');
+ok(call(TA, 'cert.revoke', { certificate_id: cert.id, reason: 'x' }).error.code === 'forbidden', 'trainer cannot revoke');
+call(A, 'cert.revoke', { certificate_id: cert.id, reason: 'Issued in error' });
+pv = call(null, 'public.verify', { code: cert.verify_code }).data;
+ok(pv.found && !pv.valid && pv.status === 'Revoked', 'revoked shows as not valid');
+const re = call(M, 'cert.issue', { batch_id: bm.id, student_ids: [sx.id] }).data.certificates[0];
+ok(re.cert_no !== cert.cert_no && /00003$/.test(re.cert_no), 'reissue after revoke gets a new number');
+ok(call(M, 'cert.list', {}).data.length === 3 && (call(V, 'cert.list', {}).data || []).length === 0, 'register scoped to visible batches');
+ok(call(A, 'entity.save', { entity: 'courses', record: { id: mini.id, certificate_issuer: 'External', certificate_body: 'NSDC' } }).ok
+  && /NSDC/.test(call(M, 'cert.issue', { batch_id: bm.id, student_ids: [sx.id] }).error.message), 'externally certified course: no in-house certificate');
+
 // Regression: Phase 0 rules still hold
 ok(/own account/.test(call(A, 'entity.setActive', { entity: 'users', id: meta.me.id, active: false }).error.message), 'cannot deactivate self');
 ok(call(V, 'entity.list', { entity: 'users' }).error.code === 'forbidden', 'viewer cannot list users');

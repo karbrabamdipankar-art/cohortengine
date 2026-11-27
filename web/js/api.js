@@ -21,7 +21,7 @@ export async function call(action, payload = {}) {
   let res;
   try {
     if (DEMO) {
-      mock = mock || (await import('./mock.js?v=0.7.0'));
+      mock = mock || (await import('./mock.js?v=0.8.0'));
       res = await mock.handle(JSON.parse(JSON.stringify(req)));
     } else {
       // text/plain body = "simple" request, so no CORS preflight against Apps Script.
@@ -43,6 +43,19 @@ export async function call(action, payload = {}) {
     throw err;
   }
   return res.data;
+}
+
+/** Folder the app is served from, e.g. https://…github.io/cohortengine/ (used for certificate links). */
+export const siteUrl = () => location.origin + location.pathname.replace(/[^/]*$/, '');
+
+/** Save a base64 file returned by the server. */
+export function saveBase64(f) {
+  const bytes = Uint8Array.from(atob(f.data), (c) => c.charCodeAt(0));
+  const url = URL.createObjectURL(new Blob([bytes], { type: f.mime }));
+  const a = document.createElement('a');
+  a.href = url; a.download = f.name;
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
 
 export const api = {
@@ -104,5 +117,14 @@ export const api = {
   notesAdd: (payload) => call('notes.add', payload),
   enquiryConvert: (payload) => call('enquiry.convert', payload),
   counts: () => call('counts.mine'),
-  directory: () => call('users.directory')
+  directory: () => call('users.directory'),
+  assessBatch: (batch_id) => call('assess.batch', { batch_id }),
+  assessMarks: (assessment_id, rows) => call('assess.marks', { assessment_id, rows }),
+  certBatch: (batch_id) => call('cert.batch', { batch_id }),
+  certIssue: (payload) => call('cert.issue', { site_url: siteUrl(), ...payload }),
+  certData: (certificate_id) => call('cert.data', { certificate_id, site_url: siteUrl() }),
+  certFile: (certificate_id, html) => call('cert.file', { certificate_id, html }),
+  certDownload: (certificate_id) => call('cert.download', { certificate_id }),
+  certRevoke: (certificate_id, reason) => call('cert.revoke', { certificate_id, reason }),
+  certList: (payload = {}) => call('cert.list', payload)
 };
