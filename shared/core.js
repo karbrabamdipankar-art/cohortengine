@@ -11,12 +11,13 @@
  *   P.crypto.encrypt(text) / P.crypto.decrypt(blob)
  *   P.drive.ensureFolder(['Centres','SHL','Batches','X']) → folder id or ''
  *   P.drive.saveFile(path[], name, mime, base64) → file id;  P.drive.readFile(id) → base64
+ *   P.drive.saveHtmlAsPdf(path[], name, html) → file id (PDF)
  *   P.sessions.create(data) → token, .get(token) → data|null, .remove(token)
  *   P.verifyLogin(payload) → { email, picture }   (throws ce_err('auth', …))
  *   P.lock(fn) → fn()
  * Keep this file free of `?.` / `??` (older Apps Script parsers) and of platform globals.
  */
-var CE_VERSION = '0.4.0';
+var CE_VERSION = '0.5.0';
 
 /* ====================================================================== */
 /* Schema                                                                 */
@@ -64,6 +65,10 @@ var CE_SCHEMA = {
     'recommendation', 'certificate_ref', 'reason', 'source']),
   SupportLog: ce_withCommon(['id', 'batch_id', 'student_id', 'date', 'type', 'details', 'employer', 'outcome']),
   FollowUps: ce_withCommon(['id', 'batch_id', 'student_id', 'date', 'mode', 'outcome', 'note']),
+  ReportNotes: ce_withCommon(['id', 'batch_id', 'observations', 'challenges', 'recommendations', 'feedback_summary',
+    'complaints_summary', 'venue_address', 'ee_officer', 'support_staff']),
+  Reports: ce_withCommon(['id', 'batch_id', 'report_no', 'version', 'status', 'generated_at', 'generated_by', 'file_id',
+    'exceptions', 'submitted_on', 'submitted_to', 'notes']),
   AuditLog: ['id', 'at', 'user_email', 'action', 'entity', 'record_id', 'summary', 'changes']
 };
 
@@ -1423,6 +1428,275 @@ function ce_followupAdd(P, user, p) {
 }
 
 /* ====================================================================== */
+/* 1d: batch Final Report                                                 */
+/* ====================================================================== */
+var CE_NOTE_FIELDS = ['observations', 'challenges', 'recommendations', 'feedback_summary', 'complaints_summary', 'venue_address', 'ee_officer', 'support_staff'];
+
+function ce_ageOn(dob, date) {
+  var a = ce_dateToUTC(dob), b = ce_dateToUTC(date);
+  if (isNaN(a) || isNaN(b)) return '';
+  var d1 = new Date(a), d2 = new Date(b);
+  var age = d2.getUTCFullYear() - d1.getUTCFullYear();
+  if (d2.getUTCMonth() < d1.getUTCMonth() || (d2.getUTCMonth() === d1.getUTCMonth() && d2.getUTCDate() < d1.getUTCDate())) age--;
+  return age;
+}
+
+function ce_reportNotesRow(P, batchId) {
+  return ce_live(P.store.all('ReportNotes')).filter(function (r) { return String(r.batch_id) === String(batchId); })[0] || null;
+}
+
+/** Everything the Final Report needs, in one object. Also used for the completeness check. */
+function ce_reportData(P, user, p) {
+  ce_require(P, user, 'reports', 'view');
+  var b = ce_batchFor(P, user, p.batch_id, 'view');
+  var project = ce_find(P, 'Projects', b.project_id) || {};
+  var course = ce_find(P, 'Courses', b.course_id) || {};
+  var centre = ce_find(P, 'Centres', b.centre_id) || {};
+  var settings = ce_settingsMap(P);
+  var units = ce_json(course.units, []);
+  var trainersById = {};
+  ce_live(P.store.all('Trainers')).forEach(function (t) { trainersById[t.id] = t; });
+  var tInfo = function (id) { var t = trainersById[id]; return t ? { id: t.id, name: t.name, qualifications: t.qualifications, experience_years: t.experience_years, phone: t.phone } : null; };
+
+  var sessions = ce_live(P.store.all('Sessions')).filter(function (s) { return String(s.batch_id) === String(b.id); })
+    .sort(function (a, c) { return Number(a.day_no) - Number(c.day_no); });
+  var byBatch = function (tab) { return ce_live(P.store.all(tab)).filter(function (r) { return String(r.batch_id) === String(b.id); }); };
+  var att = byBatch('Attendance'), reports = byBatch('DailyReports'), photos = byBatch('Photos'), checkins = byBatch('TrainerCheckins');
+  var kits = byBatch('KitIssues'), ext = byBatch('ExternalResults'), support = byBatch('SupportLog'), follow = byBatch('FollowUps');
+  var minPhotos = Number(settings.photos_min_per_day || 0);
+  var minPct = Number(course.min_attendance_pct || settings.attendance_min_pct || 0);
+
+  var studentsById = {};
+  ce_live(P.store.all('Students')).forEach(function (s) { studentsById[s.id] = s; });
+  var enrol = ce_live(P.store.all('BatchStudents')).filter(function (x) { return String(x.batch_id) === String(b.id) && x.status !== 'removed'; });
+  var held = sessions.filter(function (s) { return s.status === 'Held'; });
+  // A student can only have "completed" once every training day is held or cancelled.
+  var trainingOver = sessions.length > 0 && sessions.every(function (s) { return s.status === 'Held' || s.status === 'Cancelled'; });
+  var extDefs = ce_json(course.external_assessments, []).map(function (n) { return { kind: 'assessment', name: String(n) }; })
+    .concat(ce_json(course.external_courses, []).map(function (n) { return { kind: 'course', name: String(n) }; }));
+
+  var students = enrol.map(function (x) {
+    var s = studentsById[x.student_id] || {};
+    var marks = sessions.map(function (se) { var a = att.filter(function (r) { return String(r.session_id) === String(se.id) && String(r.student_id) === String(x.student_id); })[0]; return a ? a.status : ''; });
+    var eligible = held.filter(function (se) { return !(x.status === 'dropped' && x.left_on && ce_dateToUTC(se.date) > ce_dateToUTC(x.left_on)); }).length;
+    var present = marks.filter(function (m) { return m === 'P' || m === 'L'; }).length;
+    var pct = eligible ? Math.round(present * 100 / eligible) : null;
+    var kit = kits.filter(function (k) { return String(k.student_id) === String(x.student_id); })[0];
+    var results = {};
+    extDefs.forEach(function (d) {
+      var r = ext.filter(function (e) { return String(e.student_id) === String(x.student_id) && e.kind === d.kind && e.name === d.name; })[0];
+      results[d.kind + '|' + d.name] = r ? ce_clean(r) : null;
+    });
+    var onTrack = x.status !== 'dropped' && pct !== null && pct >= minPct;
+    var completed = trainingOver && onTrack;
+    return {
+      student_id: x.student_id, name: s.name || '(deleted)', gender: s.gender || '', dob: s.dob || '', age: ce_ageOn(s.dob, b.start_date),
+      phone: s.phone || '', ee_reg_no: s.ee_reg_no || '', id_type: s.id_type || '', id_masked: s.id_number_masked || '',
+      qualification: s.qualification || '', district: s.district || '', category: s.category || '', disability: s.disability || '',
+      enrol_status: x.status, enrolled_on: x.enrolled_on, left_on: x.left_on || '', dropout_reason: x.reason || '',
+      marks: marks, present: present, days: eligible, pct: pct, completed: completed, on_track: onTrack,
+      kit: kit ? { status: kit.status, issued_on: kit.issued_on, ack_type: kit.ack_type, ack_data: kit.ack_data, reason: kit.reason } : null,
+      results: results,
+      support: support.filter(function (r) { return String(r.student_id) === String(x.student_id); }).map(ce_clean),
+      followups: follow.filter(function (r) { return String(r.student_id) === String(x.student_id); }).map(ce_clean)
+    };
+  }).sort(function (a, c) { return a.name.localeCompare(c.name); });
+
+  var days = sessions.map(function (se) {
+    var rep = reports.filter(function (r) { return String(r.session_id) === String(se.id); })[0];
+    var ck = checkins.filter(function (r) { return String(r.session_id) === String(se.id); })[0];
+    var col = att.filter(function (r) { return String(r.session_id) === String(se.id); });
+    var ph = photos.filter(function (r) { return String(r.session_id) === String(se.id); })
+      .map(function (r) { return { id: r.id, thumb: r.thumb, taken_at: r.taken_at, lat: r.lat, lng: r.lng, distance_m: r.distance_m, file_id: r.file_id }; });
+    return {
+      session_id: se.id, day_no: se.day_no, date: se.date, status: se.status, start_time: se.start_time, end_time: se.end_time, notes: se.notes,
+      trainer: tInfo(se.trainer_id), planned_units: ce_ids(se.planned_units), covered_units: rep ? ce_ids(rep.units_covered) : [],
+      report: rep ? { summary: rep.summary, issues: rep.issues, materials: rep.materials, submitted_at: rep.submitted_at } : null,
+      checkin: ck ? { in_at: ck.check_in_at, in_m: ck.check_in_distance_m, out_at: ck.check_out_at, out_m: ck.check_out_distance_m } : null,
+      marked: col.length, present: col.filter(function (r) { return r.status !== 'A'; }).length, photos: ph
+    };
+  });
+
+  var covered = {};
+  days.forEach(function (d) { d.covered_units.forEach(function (u) { covered[u] = covered[u] || []; covered[u].push(d.date); }); });
+  var notesRow = ce_reportNotesRow(P, b.id);
+  var notes = {};
+  CE_NOTE_FIELDS.forEach(function (k) { notes[k] = notesRow ? (notesRow[k] || '') : ''; });
+
+  var data = {
+    generated_at: P.now(), version: CE_VERSION,
+    org: {
+      name: settings.org_name, tagline: settings.org_tagline, address: settings.org_address, phone: settings.org_phone, email: settings.org_email,
+      website: settings.org_website, pan: settings.org_pan, gstin: settings.org_gstin, signatory_name: settings.signatory_name, signatory_designation: settings.signatory_designation
+    },
+    project: { code: project.code, name: project.name, ref_no: project.ref_no, ref_date: project.ref_date, funder: project.funder, funder_address: project.funder_address, description: project.description, batch_size: project.batch_size },
+    course: { code: course.code, name: course.name, description: course.description, duration_days: course.duration_days, hours_per_day: course.hours_per_day, units: units, kit: ce_courseKit(P, course.id), certificate_issuer: course.certificate_issuer, certificate_body: course.certificate_body, min_attendance_pct: minPct, external: extDefs },
+    centre: { code: centre.code, name: centre.name, district: centre.district, address: centre.address, contact_person: centre.contact_person, contact_phone: centre.contact_phone, lat: centre.lat, lng: centre.lng },
+    batch: { id: b.id, code: b.code, status: b.status, venue: b.venue, start_date: b.start_date, end_date: b.end_date, start_time: b.start_time, end_time: b.end_time, capacity: b.capacity, working_days: b.working_days },
+    trainers: [tInfo(b.lead_trainer_id)].concat(ce_ids(b.assistant_trainer_ids).map(tInfo)).filter(Boolean),
+    students: students, days: days,
+    units_coverage: units.map(function (u) { var k = String(u.seq); return { seq: u.seq, title: u.title, hours: u.hours, dates: covered[k] || [] }; }),
+    min_photos: minPhotos, notes: notes,
+    reports: ce_live(P.store.all('Reports')).filter(function (r) { return String(r.batch_id) === String(b.id); })
+      .sort(function (a, c) { return Number(c.version) - Number(a.version); }).map(ce_clean)
+  };
+  data.summary = ce_reportSummary(data);
+  data.checks = ce_reportChecks(data);
+  data.can_file = ce_can(P, user, 'reports', 'export');
+  data.can_edit_notes = ce_can(P, user, 'reports', 'export') || ce_canAny(P, user, 'batches', ['edit']);
+  return data;
+}
+
+function ce_reportSummary(d) {
+  var active = d.students.filter(function (s) { return s.enrol_status !== 'dropped'; });
+  var held = d.days.filter(function (x) { return x.status === 'Held'; });
+  var pcts = d.students.filter(function (s) { return s.pct !== null; }).map(function (s) { return s.pct; });
+  var countExt = function (kind, name, statuses) { return d.students.filter(function (s) { var r = s.results[kind + '|' + name]; return r && statuses.indexOf(r.status) !== -1; }).length; };
+  return {
+    target: Number(d.batch.capacity || d.project.batch_size || 0), enrolled: d.students.length, completed: d.students.filter(function (s) { return s.completed; }).length,
+    on_track: d.students.filter(function (s) { return s.on_track; }).length,
+    training_over: d.days.length > 0 && d.days.every(function (x) { return x.status === 'Held' || x.status === 'Cancelled'; }),
+    dropped: d.students.length - active.length, below_min: active.filter(function (s) { return s.pct !== null && s.pct < d.course.min_attendance_pct; }).length,
+    days_planned: Number(d.course.duration_days || d.days.length), days_held: held.length, days_cancelled: d.days.filter(function (x) { return x.status === 'Cancelled'; }).length,
+    units_planned: d.units_coverage.length, units_covered: d.units_coverage.filter(function (u) { return u.dates.length; }).length,
+    hours: held.length * Number(d.course.hours_per_day || 0),
+    avg_attendance: pcts.length ? Math.round(pcts.reduce(function (a, c) { return a + c; }, 0) / pcts.length) : null,
+    kits_issued: d.students.filter(function (s) { return s.kit && s.kit.status === 'issued'; }).length,
+    photos: d.days.reduce(function (a, x) { return a + x.photos.length; }, 0),
+    support_sessions: d.students.reduce(function (a, s) { return a + s.support.length; }, 0),
+    placed: d.students.filter(function (s) { return s.support.some(function (r) { return r.type === 'Placed' || r.type === 'Self-employed'; }); }).length,
+    external: d.course.external.map(function (x) {
+      return { kind: x.kind, name: x.name, done: countExt(x.kind, x.name, x.kind === 'course' ? ['Enrolled', 'Completed'] : ['Taken']), completed: x.kind === 'course' ? countExt(x.kind, x.name, ['Completed']) : null };
+    }),
+    gender: d.students.reduce(function (a, s) { var g = s.gender || 'Not recorded'; a[g] = (a[g] || 0) + 1; return a; }, {})
+  };
+}
+
+/** Completeness check. level: 'required' blocks filing a final report; 'recommended' only warns. */
+function ce_reportChecks(d) {
+  var out = [];
+  var add = function (key, level, label, problems, tab) { out.push({ key: key, level: level, label: label, ok: !problems.length, problems: problems.slice(0, 50), count: problems.length, tab: tab }); };
+  var held = d.days.filter(function (x) { return x.status === 'Held'; });
+  var label = function (x) { return 'Day ' + x.day_no + ' (' + x.date + ')'; };
+  add('days', 'required', 'Every training day is held or cancelled with a note',
+    d.days.length ? d.days.filter(function (x) { return x.status !== 'Held' && !(x.status === 'Cancelled' && x.notes); }).map(function (x) { return label(x) + ': ' + (x.status || 'Scheduled') + (x.status === 'Cancelled' ? ' without a note' : ''); }) : ['No schedule generated'], 'schedule');
+  add('attendance', 'required', 'Attendance marked for every student on every day held',
+    held.filter(function (x) {
+      // Same roster rule as the day screen: everyone except students who left before that day.
+      var roster = d.students.filter(function (s) { return !(s.enrol_status === 'dropped' && s.left_on && s.left_on < x.date); }).length;
+      return x.marked < roster;
+    }).map(function (x) { return label(x) + ': ' + x.marked + ' marked'; }), 'register');
+  add('reports', 'required', 'Daily report submitted for every day held',
+    held.filter(function (x) { return !(x.report && x.report.submitted_at); }).map(label), 'schedule');
+  add('photos', 'required', 'At least ' + d.min_photos + ' class photo(s) for every day held',
+    held.filter(function (x) { return x.photos.length < d.min_photos; }).map(function (x) { return label(x) + ': ' + x.photos.length + ' photo(s)'; }), 'schedule');
+  add('units', 'required', 'All ' + d.units_coverage.length + ' units marked as covered',
+    d.units_coverage.filter(function (u) { return !u.dates.length; }).map(function (u) { return u.seq + '. ' + u.title; }), 'schedule');
+  add('student_details', 'required', 'Every student has a phone and Employment Exchange registration no.',
+    d.students.filter(function (s) { return !s.phone || !s.ee_reg_no; }).map(function (s) { return s.name + (s.ee_reg_no ? '' : ': no registration no.') + (s.phone ? '' : ': no phone'); }), 'students');
+  add('dropouts', 'required', 'Every drop-out has a reason',
+    d.students.filter(function (s) { return s.enrol_status === 'dropped' && !s.dropout_reason; }).map(function (s) { return s.name; }), 'students');
+  if (d.course.kit.length) {
+    add('kits', 'required', 'Kit issued (or reason recorded) for every student',
+      d.students.filter(function (s) { return !s.kit || (s.kit.status !== 'issued' && !s.kit.reason); }).map(function (s) { return s.name; }), 'kits');
+  }
+  d.course.external.forEach(function (x) {
+    add('ext_' + x.name, 'required', x.name + ': status recorded for every student',
+      d.students.filter(function (s) { var r = s.results[x.kind + '|' + x.name]; return !r || !r.status || (/^Not /.test(r.status) && !r.reason && s.enrol_status !== 'dropped'); })
+        .map(function (s) { var r = s.results[x.kind + '|' + x.name]; return s.name + (r && r.status ? ': ' + r.status + ' without a reason' : ''); }), 'results');
+  });
+  add('id', 'recommended', 'ID number recorded for every student',
+    d.students.filter(function (s) { return !s.id_masked; }).map(function (s) { return s.name; }), 'students');
+  add('checkins', 'recommended', 'Trainer checked in on every day held',
+    held.filter(function (x) { return !(x.checkin && x.checkin.in_at); }).map(label), 'schedule');
+  add('followups', 'recommended', 'At least one follow-up logged for each drop-out',
+    d.students.filter(function (s) { return s.enrol_status === 'dropped' && !s.followups.length; }).map(function (s) { return s.name; }), 'people');
+  add('notes', 'required', 'Report notes: observations written',
+    String(d.notes.observations || '').trim() ? [] : ['Write the outcomes & observations in the report notes'], 'report');
+  return out;
+}
+
+/** p: { batch_id, observations, challenges, recommendations, feedback_summary, complaints_summary, venue_address, ee_officer, support_staff } */
+function ce_reportNotesSave(P, user, p) {
+  var b = ce_batchFor(P, user, p.batch_id, 'view');
+  if (!(ce_can(P, user, 'reports', 'export') || ce_can(P, user, 'batches', 'edit'))) throw ce_err('forbidden', 'You cannot edit report notes.');
+  var data = {};
+  CE_NOTE_FIELDS.forEach(function (k) { if (p[k] !== undefined) data[k] = String(p[k]).trim().slice(0, 20000); });
+  var cur = ce_reportNotesRow(P, b.id);
+  if (cur) {
+    var d = ce_diff(cur, data);
+    if (Object.keys(d).length) {
+      data.updated_at = P.now(); data.updated_by = user.email;
+      P.store.update('ReportNotes', cur, data);
+      ce_audit(P, user.email, 'update', 'reports', b.id, b.code + ' report notes', d);
+    }
+  } else {
+    var row = { id: P.store.nextId('RPN'), batch_id: b.id };
+    CE_NOTE_FIELDS.forEach(function (k) { row[k] = data[k] || ''; });
+    var st = ce_stamp(P, user.email); Object.keys(st).forEach(function (k) { row[k] = st[k]; });
+    P.store.insert('ReportNotes', row);
+    ce_audit(P, user.email, 'create', 'reports', b.id, b.code + ' report notes');
+  }
+  return ce_reportData(P, user, { batch_id: b.id });
+}
+
+/**
+ * File the final report: re-checks completeness on the server, stores the PDF in the batch's Drive folder
+ * and records a numbered version. p: { batch_id, html, override_reason }
+ * A Super Admin may file with missing required items by giving a reason; it is printed in the report.
+ */
+function ce_reportFile(P, user, p) {
+  ce_require(P, user, 'reports', 'export');
+  var d = ce_reportData(P, user, { batch_id: p.batch_id });
+  var failing = d.checks.filter(function (c) { return c.level === 'required' && !c.ok; });
+  var exceptions = '';
+  if (failing.length) {
+    if (user.role !== 'super_admin' || !String(p.override_reason || '').trim()) {
+      throw ce_err('incomplete', 'The report is not complete yet: ' + failing.map(function (c) { return c.label; }).join('; ') + '.');
+    }
+    exceptions = 'Filed with exceptions by ' + user.email + ': ' + String(p.override_reason).trim() + ' | Missing: ' + failing.map(function (c) { return c.label; }).join('; ');
+  }
+  var html = String(p.html || '');
+  if (html.length < 500) throw ce_err('validation', 'Report content missing.');
+  if (html.length > 30000000) throw ce_err('validation', 'Report is too large.');
+  var b = ce_find(P, 'Batches', d.batch.id);
+  var version = d.reports.length ? Number(d.reports[0].version) + 1 : 1;
+  var reportNo = 'FR-' + b.code + '-v' + version;
+  var name = reportNo + '.pdf';
+  var fileId = P.drive.saveHtmlAsPdf(['Centres', d.centre.code || 'NA', 'Batches', b.code, 'Reports'], name, html);
+  var row = {
+    id: P.store.nextId('RPT'), batch_id: b.id, report_no: reportNo, version: version, status: 'final', generated_at: P.now(), generated_by: user.email,
+    file_id: fileId || '', exceptions: exceptions, submitted_on: '', submitted_to: '', notes: ''
+  };
+  var st = ce_stamp(P, user.email); Object.keys(st).forEach(function (k) { row[k] = st[k]; });
+  P.store.insert('Reports', row);
+  ce_audit(P, user.email, 'file', 'reports', row.id, 'Final report ' + reportNo + ' filed' + (exceptions ? ' WITH EXCEPTIONS' : ''));
+  return { report: ce_clean(row), data: ce_reportData(P, user, { batch_id: b.id }) };
+}
+
+/** p: { report_id, submitted_on, submitted_to } — record when the report was handed to the funder. */
+function ce_reportSubmitted(P, user, p) {
+  ce_require(P, user, 'reports', 'export');
+  var r = ce_find(P, 'Reports', p.report_id);
+  if (!r) throw ce_err('not_found', 'Report not found.');
+  ce_batchFor(P, user, r.batch_id, 'view');
+  if (isNaN(ce_dateToUTC(p.submitted_on))) throw ce_err('validation', 'Enter the submission date.');
+  P.store.update('Reports', r, { submitted_on: p.submitted_on, submitted_to: String(p.submitted_to || '').trim(), updated_at: P.now(), updated_by: user.email });
+  ce_audit(P, user.email, 'update', 'reports', r.id, r.report_no + ' submitted on ' + p.submitted_on);
+  return ce_reportData(P, user, { batch_id: r.batch_id });
+}
+
+function ce_reportDownload(P, user, p) {
+  ce_require(P, user, 'reports', 'view');
+  var r = ce_find(P, 'Reports', p.report_id);
+  if (!r) throw ce_err('not_found', 'Report not found.');
+  ce_batchFor(P, user, r.batch_id, 'view');
+  if (user.role === 'viewer' && !ce_true(user.can_download_reports)) throw ce_err('forbidden', 'Your account cannot download reports.');
+  if (!r.file_id) throw ce_err('not_found', 'No PDF stored for this report (demo mode).');
+  return { name: r.report_no + '.pdf', mime: 'application/pdf', data: P.drive.readFile(r.file_id) };
+}
+
+/* ====================================================================== */
 /* Student import (Employment Exchange referral lists)                    */
 /* ====================================================================== */
 var CE_IMPORT_FIELDS = ['name', 'gender', 'dob', 'phone', 'alt_phone', 'email', 'guardian_name', 'guardian_phone', 'address',
@@ -1620,6 +1894,14 @@ function ce_route(P, req) {
     case 'people.log': return ce_peopleLog(P, user, p);
     case 'support.add': return locked(function () { return ce_supportAdd(P, user, p); });
     case 'followup.add': return locked(function () { return ce_followupAdd(P, user, p); });
+    case 'report.data': return ce_reportData(P, user, p);
+    case 'report.notes': return locked(function () { return ce_reportNotesSave(P, user, p); });
+    case 'report.file': return locked(function () { return ce_reportFile(P, user, p); });
+    case 'report.submitted': return locked(function () { return ce_reportSubmitted(P, user, p); });
+    case 'report.download': return ce_reportDownload(P, user, p);
+    case 'admin.pdfTest': // Super Admin diagnostic: convert HTML to PDF and return it, saving nothing.
+      if (user.role !== 'super_admin') throw ce_err('forbidden', 'Super Admin only.');
+      return { data: P.drive.htmlToPdfBase64(String(p.html || '')) };
     default: throw ce_err('bad_request', 'Unknown action "' + a + '".');
   }
 }

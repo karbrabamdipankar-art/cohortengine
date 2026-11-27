@@ -1,6 +1,6 @@
 // DEMO MODE back end: runs the shared core (core.gen.js) against browser localStorage.
 // Used automatically when config.js has no API_URL. Nothing leaves the browser.
-import { ce_handle, ce_seed, CE_SCHEMA, CE_ROLES } from './core.gen.js?v=0.4.0';
+import { ce_handle, ce_seed, CE_SCHEMA, CE_ROLES } from './core.gen.js?v=0.5.0';
 
 const KEY = 'ce_demo_db_v2';
 
@@ -73,7 +73,7 @@ const platform = {
     decrypt: (b) => (b ? decodeURIComponent(escape(atob(String(b).slice(5)))) : '')
   },
   // Demo: full-size photos are not kept (browser storage is small); the thumbnail is shown instead.
-  drive: { ensureFolder: () => '', saveFile: () => '', readFile: () => '' },
+  drive: { ensureFolder: () => '', saveFile: () => '', readFile: () => '', saveHtmlAsPdf: () => '', htmlToPdfBase64: () => '' },
   sessions: {
     create: (data) => { const t = 'demo-' + platform.uuid(); db.sessions[t] = data; return t; },
     get: (t) => db.sessions[t] || null,

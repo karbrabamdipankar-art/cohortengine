@@ -155,6 +155,17 @@ var GP_DRIVE = {
     var blob = Utilities.newBlob(Utilities.base64Decode(base64), mime, name);
     return f.createFile(blob).getId();
   },
+  /** Converts a self-contained HTML document to PDF with Google's converter and stores it. */
+  saveHtmlAsPdf: function (path, name, html) {
+    var f = DriveApp.getFolderById(gp_prop('DRIVE_ROOT_ID', true));
+    path.forEach(function (n) { f = gp_child(f, String(n)); });
+    var pdf = Utilities.newBlob(html, 'text/html', name.replace(/\.pdf$/i, '.html')).getAs('application/pdf').setName(name);
+    return f.createFile(pdf).getId();
+  },
+  htmlToPdfBase64: function (html) {
+    var pdf = Utilities.newBlob(html, 'text/html', 'test.html').getAs('application/pdf');
+    return Utilities.base64Encode(pdf.getBytes());
+  },
   readFile: function (id) {
     return Utilities.base64Encode(DriveApp.getFileById(id).getBlob().getBytes());
   }

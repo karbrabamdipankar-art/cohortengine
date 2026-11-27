@@ -24,7 +24,8 @@ function memoryPlatform() {
       ensureFolder: (path) => 'folder:' + path.join('/'),
       files: {},
       saveFile(path, name, mime, b64) { const id = 'file' + (++n); this.files[id] = { path: path.join('/'), name, b64 }; return id; },
-      readFile(id) { return this.files[id].b64; }
+      readFile(id) { return this.files[id].b64; },
+      saveHtmlAsPdf(path, name, html) { const id = 'pdf' + (++n); this.files[id] = { path: path.join('/'), name, b64: 'PDF:' + html.length }; return id; }
     },
     setClock: (iso) => { clock = Date.parse(iso); },
     sessions: { create: (d) => { const t = 't' + (++n); sessions[t] = d; return t; }, get: (t) => sessions[t] || null, remove: (t) => { delete sessions[t]; } },
@@ -216,6 +217,48 @@ ok(call(TA, 'support.add', { batch_id: b1.data.id, student_id: s1.data.id, type:
 ok(call(M, 'support.add', { batch_id: b1.data.id, student_id: s1.data.id, type: 'Job referral', employer: 'ABC Ltd', details: 'Front desk role' }).data.students.find((s) => s.student_id === s1.data.id).support.length === 1, 'manager logs support');
 ok(/outcome/.test(call(TA, 'followup.add', { batch_id: b1.data.id, student_id: s3.id, mode: 'Phone call' }).error.message), 'follow-up needs outcome');
 ok(call(TA, 'followup.add', { batch_id: b1.data.id, student_id: s3.id, mode: 'Phone call', outcome: 'Got a job, will not return' }).data.students.find((s) => s.student_id === s3.id).followups.length === 1, 'trainer logs follow-up');
+
+// ---------- 1d: Final Report ----------
+const HTML = '<html>' + 'x'.repeat(600) + '</html>';
+const rd = call(A, 'report.data', { batch_id: b1.data.id }).data;
+ok(rd.students.length === 3 && rd.days.length === 14 && rd.course.units.length === 15, 'report data assembled');
+ok(rd.summary.days_held === 1 && rd.summary.kits_issued === 2 && rd.summary.dropped === 1, 'summary: 1 day held, 2 kits, 1 dropout');
+ok(rd.students.find((s) => s.student_id === s1.data.id).id_masked === 'XXXX XXXX 9012' && !JSON.stringify(rd).includes('123456789012'), 'report uses masked IDs only');
+const failingKeys = rd.checks.filter((c) => c.level === 'required' && !c.ok).map((c) => c.key);
+ok(failingKeys.includes('days') && failingKeys.includes('units') && failingKeys.includes('notes'), 'incomplete batch flagged: ' + failingKeys.join(','));
+ok(call(M, 'report.file', { batch_id: b1.data.id, html: HTML }).error.code === 'incomplete', 'manager cannot file incomplete report');
+ok(call(M, 'report.file', { batch_id: b1.data.id, html: HTML, override_reason: 'urgent' }).error.code === 'incomplete', 'only Super Admin may override');
+ok(call(A, 'report.file', { batch_id: b1.data.id, html: HTML }).error.code === 'incomplete', 'admin needs a reason to override');
+const f1 = call(A, 'report.file', { batch_id: b1.data.id, html: HTML, override_reason: 'Test filing' }).data;
+ok(f1.report.report_no === 'FR-JRP-2026-SHL-01-v1' && /Filed with exceptions/.test(f1.report.exceptions), 'override filing recorded with exceptions');
+ok(P.drive.files[f1.report.file_id].path === 'Centres/SHL/Batches/JRP-2026-SHL-01/Reports', 'PDF stored in batch Reports folder');
+ok(call(A, 'report.file', { batch_id: b1.data.id, html: HTML, override_reason: 'again' }).data.report.version === 2, 'second filing is version 2');
+ok(call(A, 'report.download', { report_id: f1.report.id }).data.name === 'FR-JRP-2026-SHL-01-v1.pdf', 'download');
+ok(call(TA, 'report.data', { batch_id: b1.data.id }).error.code === 'forbidden', 'trainer has no report access');
+ok(call(V, 'report.data', { batch_id: b1.data.id }).error.code === 'not_found', 'viewer of another centre cannot see it');
+ok(call(M, 'report.submitted', { report_id: f1.report.id, submitted_on: '2026-12-05', submitted_to: 'DECT office' }).data.reports.find((r) => r.id === f1.report.id).submitted_to === 'DECT office', 'submission recorded');
+
+// A complete one-day batch files cleanly without override.
+P.setClock('2026-12-20T05:00:00Z');
+const mini = call(A, 'entity.save', { entity: 'courses', record: { code: 'MINI', name: 'Mini', duration_days: '1', hours_per_day: '2', units: JSON.stringify([{ seq: 1, title: 'Intro' }]), kit_items: '[]', external_assessments: '[]', external_courses: '[]' } }).data;
+const sx = call(A, 'entity.save', { entity: 'students', record: { name: 'Zed Complete', phone: '9555555555', ee_reg_no: 'EE/Z', centre_id: shl.id, project_id: prj.id } }).data;
+const bm = call(A, 'entity.save', { entity: 'batches', record: { project_id: prj.id, course_id: mini.id, centre_id: shl.id, start_date: '2026-12-21', lead_trainer_id: trA.id } }).data;
+call(A, 'batch.enroll', { batch_id: bm.id, student_ids: [sx.id] });
+const gm = call(A, 'batch.generate', { batch_id: bm.id }).data;
+ok(gm.sessions.length === 1 && gm.sessions[0].date === '2026-12-21', 'mini batch: one day (Monday)');
+P.setClock('2026-12-21T06:00:00Z');
+const ms = gm.sessions[0].id;
+call(TA, 'attendance.save', { session_id: ms, marks: { [sx.id]: 'P' } });
+call(TA, 'photo.upload', { session_id: ms, data: 'QQ', thumb: '' });
+call(TA, 'photo.upload', { session_id: ms, data: 'QQ', thumb: '' });
+call(TA, 'report.save', { session_id: ms, units_covered: '1', summary: 'Done', submit: true });
+let md = call(M, 'report.data', { batch_id: bm.id }).data;
+ok(md.checks.filter((c) => c.level === 'required' && !c.ok).map((c) => c.key).join() === 'notes', 'only notes missing');
+md = call(M, 'report.notes', { batch_id: bm.id, observations: 'All objectives met.', ee_officer: 'Officer X' }).data;
+ok(md.checks.every((c) => c.level !== 'required' || c.ok) && md.notes.ee_officer === 'Officer X', 'all required checks pass');
+const fm = call(M, 'report.file', { batch_id: bm.id, html: HTML });
+ok(fm.ok && fm.data.report.exceptions === '' && fm.data.report.report_no === 'FR-JRP-2026-SHL-03-v1', 'complete report filed by manager without exceptions');
+ok(md.summary.completed === 1 && md.summary.avg_attendance === 100 && md.summary.units_covered === 1, 'summary of complete batch');
 
 // Regression: Phase 0 rules still hold
 ok(/own account/.test(call(A, 'entity.setActive', { entity: 'users', id: meta.me.id, active: false }).error.message), 'cannot deactivate self');
