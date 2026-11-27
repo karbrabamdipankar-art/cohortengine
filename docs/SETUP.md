@@ -54,10 +54,10 @@ Sign in to Google **as the CohortEngine Gmail** for steps 2–4.
 
 1. Open <https://script.google.com/> → **New project**. Rename it **CohortEngine API**.
 2. **Project Settings** (gear icon) → tick **Show "appsscript.json" manifest file in editor**.
-3. Back in the **Editor**:
+3. Build the back end on your computer: `powershell -ExecutionPolicy Bypass -File tools\build.ps1`. This creates `build\CohortEngine.gs`, one file containing the shared rules (`shared/`) and the Google adapter (`backend/Platform.gs`).
+4. Back in the Apps Script **Editor**:
    - Open `appsscript.json` and replace its content with `backend/appsscript.json`.
-   - Rename the default `Code.gs` to `Main.gs` and paste `backend/Main.gs`.
-   - Add script files (**+ → Script**) named `Config`, `Util`, `Db`, `Auth`, `Entities`, `Setup` and paste the matching files from `backend/`.
+   - Open `Code.gs`, select all and paste the whole of `build\CohortEngine.gs`. Open the file as UTF-8, or characters like “–” get garbled.
    - Click **Save**.
 4. **Project Settings → Script properties → Add script property**:
 
@@ -82,7 +82,13 @@ Running `setup` again later is safe. It only adds missing tabs, columns and seed
    - **Who has access: Anyone**. Required so the GitHub page can reach it. Every request still needs a valid Google sign-in of a registered, active user.
 2. **Deploy** → copy the **Web app URL** (ends with `/exec`).
 
-**When the back end code changes later:** paste the new files, then **Deploy → Manage deployments → ✏ Edit → Version: New version → Deploy**. The URL stays the same.
+**When the back end code changes later:**
+1. Run `tools\build.ps1`.
+2. Paste `build\CohortEngine.gs` over `Code.gs`, then save.
+3. Run `setup` once. It adds any new sheet tabs and columns and keeps all data.
+4. **Deploy → Manage deployments → ✏ Edit → Version: New version → Deploy**. The URL stays the same.
+
+**Encryption key:** ID and bank numbers are encrypted with the script property `ENC_KEY`, which `setup` creates. Run `showEncryptionKey` once and keep the value offline (for example in a password manager). Without it, those numbers cannot be read back from a backup.
 
 ## Step 5 — Connect the web app
 

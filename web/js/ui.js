@@ -116,6 +116,43 @@ export function confirmDialog({ title = 'Are you sure?', text = '', okLabel = 'C
   });
 }
 
+/**
+ * Small form in a modal. fields: [{ key, label, type: text|date|number|select|textarea, options: [{value,label}], value, required }]
+ * Resolves with { key: value } or null when cancelled.
+ */
+export function formDialog({ title, text = '', fields = [], okLabel = 'Save', danger = false }) {
+  return new Promise((resolve) => {
+    const inputs = {};
+    const err = h('div', { class: 'field-error', style: { display: 'none', marginBottom: '8px' } });
+    const body = fields.map((f) => {
+      let el;
+      if (f.type === 'select') el = h('select', { class: 'input' }, h('option', { value: '' }, f.placeholder || 'Choose…'), (f.options || []).map((o) => h('option', { value: o.value }, o.label)));
+      else if (f.type === 'textarea') el = h('textarea', { class: 'input', style: { height: '70px', padding: '8px 11px' } });
+      else el = h('input', { class: 'input', type: f.type || 'text' });
+      if (f.value !== undefined && f.value !== null) el.value = f.value;
+      inputs[f.key] = el;
+      return h('div', { class: 'field' }, h('label', null, f.label, f.required ? h('span', { class: 'req' }, ' *') : null), el, f.help ? h('div', { class: 'field-help' }, f.help) : null);
+    });
+    const done = (v) => { wrap.remove(); resolve(v); };
+    const ok = () => {
+      const out = {};
+      for (const f of fields) {
+        out[f.key] = inputs[f.key].value.trim();
+        if (f.required && !out[f.key]) { err.textContent = `${f.label} is required.`; err.style.display = ''; inputs[f.key].focus(); return; }
+      }
+      done(out);
+    };
+    const wrap = h('div', { class: 'modal-overlay', onmousedown: (e) => { if (e.target === wrap) done(null); } },
+      h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', style: { width: 'min(460px, 92vw)' } },
+        h('h3', null, title), text ? h('p', null, text) : null, err, body,
+        h('div', { class: 'modal-actions' },
+          h('button', { class: 'btn btn-text', onclick: () => done(null) }, 'Cancel'),
+          h('button', { class: `btn ${danger ? 'btn-danger' : 'btn-blue'}`, onclick: ok }, okLabel))));
+    document.body.append(wrap);
+    (Object.values(inputs)[0] || wrap.querySelector('.btn-blue')).focus();
+  });
+}
+
 /* ---------- Skeleton / empty / loading ---------- */
 export function skeletonRows(cols = 5, rows = 7) {
   const r = () => h('tr', { class: 'sk-row' },

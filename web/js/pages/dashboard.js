@@ -24,10 +24,11 @@ export function mount(view) {
   load();
 
   async function load() {
-    const [projects, users, centreRows] = await Promise.all([
+    const [projects, users, centreRows, batches] = await Promise.all([
       can('projects') ? api.list('projects').catch(() => []) : [],
       can('users') ? api.list('users').catch(() => []) : [],
-      me().role === 'super_admin' ? api.list('centres').catch(() => []) : []
+      me().role === 'super_admin' ? api.list('centres').catch(() => []) : [],
+      can('batches') ? api.list('batches').catch(() => []) : []
     ]);
     const centres = state.meta.centres;
     const live = projects.filter((p) => ['Approved', 'Running'].includes(p.status));
@@ -48,14 +49,18 @@ export function mount(view) {
 
     clear(left);
     if (!live.length) left.append(h('div', { class: 'card card-pad' }, h('div', { class: 'card-title' }, 'Projects'), h('div', { class: 'muted' }, 'No approved or running project yet.')));
-    for (const p of live) left.append(projectCard(p, centres));
+    for (const p of live) left.append(projectCard(p, centres, batches.filter((b) => b.project_id === p.id && b.status !== 'Cancelled')));
     clear(right);
     if (u.role === 'super_admin') right.append(checklist(projects, users, centreRows));
     right.append(roadmap());
   }
 }
 
-function projectCard(p, centres) {
+function projectCard(p, centres, batches) {
+  const per = (cid) => {
+    const mine = batches.filter((b) => b.centre_id === cid);
+    return { created: mine.length, running: mine.filter((b) => b.status === 'Running').length, done: mine.filter((b) => ['Completed', 'Closed'].includes(b.status)).length };
+  };
   const byId = Object.fromEntries(centres.map((c) => [c.id, c]));
   // Only centres this user can see (Viewers / centre managers are limited to theirs).
   const targets = parseTargets(p.centre_targets).filter((t) => byId[t.centre_id]);
@@ -68,16 +73,19 @@ function projectCard(p, centres) {
       [p.ref_no && 'Ref. ' + p.ref_no, [fmtDate(p.start_date), fmtDate(p.end_date)].filter(Boolean).join(' – '),
         p.sanctioned_amount ? 'Sanctioned ' + fmtMoney(p.sanctioned_amount) : 'Sanctioned amount not set'].filter(Boolean).join(' · ')),
     h('div', { class: 'table-wrap' }, h('table', { class: 'grid' },
-      h('thead', null, h('tr', null, h('th', null, 'Centre'), h('th', null, 'Batches done / target'), h('th', null, 'Students done / target'), h('th', { style: { width: '30%' } }, 'Progress'))),
+      h('thead', null, h('tr', null, h('th', null, 'Centre'), h('th', null, 'Batches created'), h('th', null, 'Running'), h('th', null, 'Completed / target'), h('th', { style: { width: '28%' } }, 'Progress'))),
       h('tbody', null, targets.map((t) => {
         const c = byId[t.centre_id];
+        const n = per(t.centre_id);
+        const pct = t.batches ? Math.min(100, Math.round((n.done / t.batches) * 100)) : 0;
         return h('tr', { style: { cursor: 'default' } },
           h('td', null, c ? h('span', null, h('b', null, c.code), ' ', h('span', { class: 'muted' }, c.district || '')) : t.centre_id),
-          h('td', null, `0 / ${t.batches}`),
-          h('td', null, `0 / ${t.students}`),
-          h('td', null, h('div', { class: 'progress', title: 'Batches module arrives in phase 1' }, h('span', { style: { width: '0%' } }))));
+          h('td', null, `${n.created} / ${t.batches}`),
+          h('td', null, n.running || h('span', { class: 'muted' }, '0')),
+          h('td', null, `${n.done} / ${t.batches}`),
+          h('td', null, h('div', { class: 'progress', title: `${pct}% of target batches completed` }, h('span', { style: { width: pct + '%' } }))));
       })))),
-    h('div', { class: 'muted', style: { fontSize: '12px', marginTop: '10px' } }, 'Completed batches and students will count here once the Batches module (phase 1) is live.'));
+    h('div', { class: 'muted', style: { fontSize: '12px', marginTop: '10px' } }, 'Progress counts batches marked Completed or Closed.'));
 }
 
 function checklist(projects, users, centreRows) {

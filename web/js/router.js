@@ -9,8 +9,12 @@ import * as users from './pages/users.js';
 import * as settings from './pages/settings.js';
 import * as audit from './pages/audit.js';
 import * as soon from './pages/soon.js';
+import * as students from './pages/students.js';
+import * as courses from './pages/courses.js';
+import * as batches from './pages/batches.js';
+import * as trainers from './pages/trainers.js';
 
-const PAGES = { dashboard, projects, centres, users, settings, audit, m: soon };
+const PAGES = { dashboard, projects, centres, users, settings, audit, students, courses, batches, trainers, m: soon };
 let view = null;
 let current = { key: null, instance: null };
 let started = false;

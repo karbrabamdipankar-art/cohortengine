@@ -1,5 +1,5 @@
 // Settings: organisation details, dropdown lists, roles & permissions.
-import { h, clear, toast, spinner, emptyState, isTrue } from '../ui.js';
+import { h, clear, toast, spinner, emptyState, isTrue, formDialog } from '../ui.js';
 import { icon } from '../icons.js';
 import { api } from '../api.js';
 import { state, can, me } from '../state.js';
@@ -12,22 +12,25 @@ export const MODULE = 'settings';
 const LIST_INFO = {
   centre_type: 'Centre types', designation: 'Staff designations', district: 'Districts', gender: 'Gender',
   qualification: 'Qualifications', project_status: 'Project statuses', enquiry_source: 'Enquiry sources',
-  dropout_reason: 'Drop-out reasons', complaint_category: 'Complaint categories', document_type: 'Student document types'
+  dropout_reason: 'Drop-out reasons', complaint_category: 'Complaint categories', document_type: 'Student document types',
+  category: 'Student categories', id_type: 'ID types', employment_type: 'Trainer engagement types', pay_basis: 'Trainer pay basis'
 };
 
 export function mount(view, args) {
   const body = h('div');
   view.append(h('div', { class: 'page-head' }, h('h1', { class: 'page-title' }, 'Settings')), body);
   function route(a) {
-    const tab = ['org', 'lists', 'roles'].includes(a[0]) ? a[0] : 'org';
+    const tab = ['org', 'lists', 'holidays', 'roles'].includes(a[0]) ? a[0] : 'org';
     setTopTabs([
       { label: 'Organisation', href: '#/settings/org', active: tab === 'org' },
       { label: 'Dropdown lists', href: '#/settings/lists', active: tab === 'lists' },
+      { label: 'Holidays', href: '#/settings/holidays', active: tab === 'holidays' },
       { label: 'Roles & permissions', href: '#/settings/roles', active: tab === 'roles' }
     ]);
     clear(body);
     if (tab === 'org') orgTab(body);
     if (tab === 'lists') listsTab(body, a[1]);
+    if (tab === 'holidays') holidaysTab(body);
     if (tab === 'roles') rolesTab(body);
   }
   route(args);
@@ -161,6 +164,43 @@ async function listsTab(body, selected) {
       }
     }
   }
+}
+
+/* ---------- Holidays ---------- */
+async function holidaysTab(body) {
+  const editable = can('settings', 'edit');
+  const card = h('div', { class: 'card card-pad', style: { maxWidth: '860px' } }, spinner());
+  body.append(card);
+  let rows;
+  try { rows = await api.list('holidays'); } catch (e) { clear(card).append(emptyState('Could not load', e.message)); return; }
+  const centreLabel = (id) => (id ? (state.meta.centres.find((c) => c.id === id)?.code || id) : 'All centres');
+  const draw = () => {
+    rows.sort((a, b) => String(a.date).localeCompare(String(b.date)));
+    clear(card).append(
+      h('div', { class: 'card-title' }, 'Holidays'),
+      h('div', { class: 'muted', style: { fontSize: '13px', marginBottom: '12px' } }, 'Batch schedules skip these dates. Add a centre-specific holiday by choosing a centre; leave it empty for all centres.'),
+      rows.length ? h('table', { class: 'grid' },
+        h('thead', null, h('tr', null, h('th', null, 'Date'), h('th', null, 'Holiday'), h('th', null, 'Applies to'), h('th', null, ''))),
+        h('tbody', null, rows.map((r) => h('tr', { style: { cursor: 'default' } },
+          h('td', null, r.date), h('td', null, r.name), h('td', { class: 'muted' }, centreLabel(r.centre_id)),
+          h('td', { style: { textAlign: 'right' } }, editable ? h('button', { class: 'btn btn-text btn-sm', onclick: async () => {
+            try { await api.remove('holidays', r.id); rows = rows.filter((x) => x !== r); draw(); toast('Holiday removed', 'success'); } catch (e) { toast(e.message, 'error'); }
+          } }, 'Remove') : null))))) : h('div', { class: 'muted' }, 'No holidays added yet.'),
+      editable ? h('button', { class: 'btn btn-light', style: { marginTop: '14px' }, onclick: add }, icon('plus', 14), 'Add holiday') : null);
+  };
+  async function add() {
+    const v = await formDialog({
+      title: 'Add holiday', okLabel: 'Add',
+      fields: [
+        { key: 'date', label: 'Date', type: 'date', required: true },
+        { key: 'name', label: 'Name', required: true, placeholder: 'e.g. Christmas' },
+        { key: 'centre_id', label: 'Centre (leave empty for all)', type: 'select', placeholder: 'All centres', options: state.meta.centres.map((c) => ({ value: c.id, label: `${c.code} · ${c.name}` })) }
+      ]
+    });
+    if (!v) return;
+    try { rows.push(await api.save('holidays', v)); draw(); toast('Holiday added', 'success'); } catch (e) { toast(e.message, 'error'); }
+  }
+  draw();
 }
 
 /* ---------- Roles & permissions ---------- */

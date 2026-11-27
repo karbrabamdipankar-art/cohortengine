@@ -8,7 +8,10 @@ Training management platform for **The Beginners**: students, batches, trainers,
 
 ## Status
 
-**Phase 0 (foundation)** is built: Google sign-in, roles & permissions, users (with activate/deactivate and view-only accounts), centres, projects, organisation settings, dropdown lists, audit log, nightly backups. The other modules show as "coming soon" in the menu.
+- **Phase 0 (foundation):** Google sign-in, roles & permissions, users (activate/deactivate, view-only accounts), centres, projects, settings, dropdown lists, audit log, nightly backups.
+- **Phase 1a:** courses (units, kit, certificate issuer), trainers, students (encrypted ID/bank numbers, import of referral lists with duplicate checks), batches (enrol students, drop-outs, generated day-by-day schedule, holidays).
+
+Other modules show as "coming soon" in the menu.
 
 ## Try it now (demo mode)
 
@@ -25,13 +28,17 @@ Follow [docs/SETUP.md](docs/SETUP.md).
 ## Layout
 
 ```
-backend/            Apps Script back end (paste into script.google.com)
+shared/core.js      all data rules (permissions, validation, batches, import…) — single source of truth
+shared/seed.js      starting data (lists, centres, course, project)
+backend/Platform.gs Google adapter: Sheets, Drive, encryption, sign-in, setup, backups
+tools/build.ps1     builds build/CohortEngine.gs (paste into Apps Script) and web/js/core.gen.js
+tests/              node tests/core.test.mjs ; node tests/platform.test.js
 web/                Web app (GitHub Pages)
-  config.js         API URL + Google client ID
-  js/main.js        start-up
-  js/api.js         API client (real or demo)
-  js/mock.js        demo-mode back end (browser only)
+  config.js         API URL + Google client ID   (add ?demo to the address for browser-only demo mode)
+  js/core.gen.js    generated copy of shared/ used by demo mode
   js/pages/         pages
 docs/SETUP.md       go-live guide
 .github/workflows/  Pages deployment
 ```
+
+After changing anything in `shared/` or `backend/`, run `tools\build.ps1` and the tests, then update Apps Script (docs/SETUP.md).

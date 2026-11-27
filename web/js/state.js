@@ -28,6 +28,29 @@ export function centreName(id) {
   return c ? `${c.code} · ${c.name}` : id;
 }
 
+export function centreCode(id) {
+  return state.meta?.centres?.find((x) => x.id === id)?.code || '';
+}
+
+export function projectName(id) {
+  const p = state.meta?.projects?.find((x) => x.id === id);
+  return p ? p.code : '';
+}
+
+export function courseName(id) {
+  const c = state.meta?.courses?.find((x) => x.id === id);
+  return c ? c.name : '';
+}
+
+export function trainerName(id) {
+  return state.meta?.trainers?.find((x) => x.id === id)?.name || '';
+}
+
+export const centreOptions = () => (state.meta?.centres || []).filter((c) => c.active !== false).map((c) => ({ value: c.id, label: `${c.code} · ${c.name}` }));
+export const projectOptions = () => (state.meta?.projects || []).map((p) => ({ value: p.id, label: `${p.code} · ${p.name}` }));
+export const courseOptions = () => (state.meta?.courses || []).filter((c) => c.active !== false).map((c) => ({ value: c.id, label: `${c.code} · ${c.name}` }));
+export const trainerOptions = () => (state.meta?.trainers || []).filter((t) => t.active !== false).map((t) => ({ value: t.id, label: t.name }));
+
 export function setting(key, fallback = '') {
   return state.meta?.settings?.[key] ?? fallback;
 }

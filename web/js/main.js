@@ -29,7 +29,7 @@ async function signOut() {
   try { await api.logout(); } catch (_) { /* ignore */ }
   setToken(null);
   try { window.google?.accounts?.id?.disableAutoSelect(); } catch (_) { /* ignore */ }
-  history.replaceState(null, '', location.pathname + '#/dashboard'); // next person starts on the dashboard
+  history.replaceState(null, '', location.pathname + location.search + '#/dashboard'); // next person starts on the dashboard
   goToLogin();
 }
 

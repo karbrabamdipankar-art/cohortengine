@@ -35,6 +35,7 @@ export function mountList(view, args, cfg) {
     h('div', { class: 'page-head' },
       h('h1', { class: 'page-title' }, cfg.title),
       canCreate ? h('button', { class: 'btn btn-green', onclick: () => { location.hash = cfg.base + '/new'; } }, icon('plus', 16), cfg.createLabel || 'Create') : null,
+      cfg.headerActions ? cfg.headerActions({ reload: () => load() }) : null,
       h('label', { class: 'search' }, icon('search', 16), searchInput),
       cfg.subtitle ? h('div', { class: 'page-sub' }, cfg.subtitle) : null
     ),
@@ -96,6 +97,14 @@ export function mountList(view, args, cfg) {
     if (isNew && !canCreate) { location.replace(cfg.base); return; }
     const record = isNew ? (cfg.newRecord ? cfg.newRecord() : {}) : rows?.find((r) => r.id === id);
     if (!record) { toast('Record not found', 'error'); location.replace(cfg.base); return; }
+    if (cfg.detail && !isNew) {
+      // Custom slide-over (e.g. batch with Students / Schedule tabs).
+      cfg.detail(record, {
+        reload: () => load(),
+        open: (opts) => openPanel({ ...opts, link: location.href, onClose: () => { location.hash = cfg.base; } })
+      });
+      return;
+    }
     const editable = !cfg.readOnly && can(cfg.module, isNew ? 'create' : 'edit') && !(cfg.lockRecord && cfg.lockRecord(record));
     const form = buildForm(cfg.sections(record, isNew), record, { readOnly: !editable });
     const head = cfg.heading ? cfg.heading(record, isNew) : { title: record.name || record.id };

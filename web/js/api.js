@@ -2,15 +2,17 @@
 // when config.js has no API_URL.
 
 const cfg = window.COHORT_CONFIG || {};
-export const DEMO = !cfg.API_URL;
+// ?demo in the address forces demo mode (browser-only data) — handy for training and testing.
+export const DEMO = !cfg.API_URL || new URLSearchParams(location.search).has('demo');
 
-let token = sessionStorage.getItem('ce_token');
+const TOKEN_KEY = DEMO ? 'ce_demo_token' : 'ce_token';
+let token = sessionStorage.getItem(TOKEN_KEY);
 let mock = null;
 
 export function setToken(t) {
   token = t || null;
-  if (t) sessionStorage.setItem('ce_token', t);
-  else sessionStorage.removeItem('ce_token');
+  if (t) sessionStorage.setItem(TOKEN_KEY, t);
+  else sessionStorage.removeItem(TOKEN_KEY);
 }
 export const hasToken = () => !!token;
 
@@ -54,5 +56,12 @@ export const api = {
   remove: (entity, id) => call('entity.delete', { entity, id }),
   saveSettings: (values) => call('settings.save', { values }),
   rolesGet: () => call('roles.get'),
-  saveMatrix: (matrix) => call('roles.saveMatrix', { matrix })
+  saveMatrix: (matrix) => call('roles.saveMatrix', { matrix }),
+  reveal: (entity, id, field) => call('secret.reveal', { entity, id, field }),
+  batchDetail: (id) => call('batch.detail', { id }),
+  batchEnroll: (batch_id, student_ids, force = false) => call('batch.enroll', { batch_id, student_ids, force }),
+  batchUnenroll: (payload) => call('batch.unenroll', payload),
+  batchGenerate: (batch_id) => call('batch.generate', { batch_id }),
+  sessionUpdate: (payload) => call('session.update', payload),
+  importStudents: (rows, defaults, commit) => call('students.import', { rows, defaults, commit })
 };
