@@ -12,8 +12,6 @@ export const OP_LETTERS = { view: 'V', create: 'C', edit: 'E', delete: 'D', expo
 /** What each not-yet-built module will do (shown on its "coming soon" page). */
 export const MODULE_INFO = {
   enquiries: 'Lead pipeline from Employment Exchange referrals and other sources: Kanban, follow-up board, convert to student.',
-  attendance: 'One-tap daily attendance for students and trainer check-in/out, monthly registers.',
-  daily_reports: 'Daily session report with units covered and time/location-stamped class photos.',
   assessments: 'Assessments, marks, re-tests, certificates (own or external) with verification QR.',
   calendar: 'Sessions, assessments, holidays, follow-ups and counselling slots in one calendar.',
   tasks: 'Tasks with deadlines, overdue counters, Kanban and recurring tasks.',

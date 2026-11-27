@@ -147,6 +147,16 @@ var GP_DRIVE = {
       path.forEach(function (name) { f = gp_child(f, String(name)); });
       return f.getId();
     } catch (e) { return ''; }
+  },
+  /** Saves a base64 file under CohortEngine Files/<path…>. Files stay private to the owner account. */
+  saveFile: function (path, name, mime, base64) {
+    var f = DriveApp.getFolderById(gp_prop('DRIVE_ROOT_ID', true));
+    path.forEach(function (n) { f = gp_child(f, String(n)); });
+    var blob = Utilities.newBlob(Utilities.base64Decode(base64), mime, name);
+    return f.createFile(blob).getId();
+  },
+  readFile: function (id) {
+    return Utilities.base64Encode(DriveApp.getFileById(id).getBlob().getBytes());
   }
 };
 

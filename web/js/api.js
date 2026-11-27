@@ -63,5 +63,14 @@ export const api = {
   batchUnenroll: (payload) => call('batch.unenroll', payload),
   batchGenerate: (batch_id) => call('batch.generate', { batch_id }),
   sessionUpdate: (payload) => call('session.update', payload),
-  importStudents: (rows, defaults, commit) => call('students.import', { rows, defaults, commit })
+  importStudents: (rows, defaults, commit) => call('students.import', { rows, defaults, commit }),
+  sessionsDay: (date) => call('sessions.day', { date }),
+  sessionDetail: (session_id) => call('session.detail', { session_id }),
+  attendanceSave: (session_id, marks) => call('attendance.save', { session_id, marks }),
+  checkin: (payload) => call('checkin', payload),
+  reportSave: (payload) => call('report.save', payload),
+  photoUpload: (payload) => call('photo.upload', payload),
+  photoGet: (photo_id) => call('photo.get', { photo_id }),
+  photoDelete: (photo_id) => call('photo.delete', { photo_id }),
+  batchRegister: (batch_id) => call('batch.register', { batch_id })
 };

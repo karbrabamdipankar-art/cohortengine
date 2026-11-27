@@ -51,6 +51,10 @@ export function mount(view) {
     if (!live.length) left.append(h('div', { class: 'card card-pad' }, h('div', { class: 'card-title' }, 'Projects'), h('div', { class: 'muted' }, 'No approved or running project yet.')));
     for (const p of live) left.append(projectCard(p, centres, batches.filter((b) => b.project_id === p.id && b.status !== 'Cancelled')));
     clear(right);
+    if (can('attendance')) {
+      const today = await api.sessionsDay().catch(() => null);
+      if (today) right.append(todayCard(today));
+    }
     if (u.role === 'super_admin') right.append(checklist(projects, users, centreRows));
     right.append(roadmap());
   }
@@ -88,6 +92,20 @@ function projectCard(p, centres, batches) {
     h('div', { class: 'muted', style: { fontSize: '12px', marginTop: '10px' } }, 'Progress counts batches marked Completed or Closed.'));
 }
 
+function todayCard(t) {
+  return h('div', { class: 'card card-pad' },
+    h('div', { class: 'card-title' }, icon('attendance', 16), 'Today’s training'),
+    !t.sessions.length ? h('div', { class: 'muted' }, 'No training scheduled today.') :
+      h('ul', { class: 'checklist' }, t.sessions.map((x) => {
+        const done = x.marked >= x.roster_count && x.roster_count > 0 && x.report_submitted && x.photos >= t.photos_min;
+        return h('li', null,
+          h('span', { class: 'tick' + (done ? ' done' : '') }, done ? icon('check', 13) : null),
+          h('div', null, h('a', { href: '#/attendance/' + encodeURIComponent(x.session.id), style: { color: 'var(--text)', fontWeight: 600 } }, `${x.batch.code} · Day ${x.session.day_no}`),
+            h('div', { class: 'cell-sub' }, `Attendance ${x.marked ? x.present + '/' + x.roster_count : 'pending'} · Photos ${x.photos}/${t.photos_min} · Report ${x.report_submitted ? 'done' : 'pending'}`)));
+      })),
+    h('a', { href: '#/attendance', class: 'btn btn-light btn-sm', style: { marginTop: '10px' } }, 'Open day board'));
+}
+
 function checklist(projects, users, centreRows) {
   const s = state.meta.settings;
   const activeCentres = centreRows.filter((c) => c.active === true || c.active === 'TRUE');
@@ -110,7 +128,7 @@ function checklist(projects, users, centreRows) {
 function roadmap() {
   const phases = [
     { n: 0, title: 'Foundation', text: 'Sign-in, roles, users, centres, projects, settings, audit log.' },
-    { n: 1, title: 'Run batches', text: 'Students, batches, attendance, photos, kits, batch Final Report, project finance.' },
+    { n: 1, title: 'Run batches', text: 'Live: students, batches, attendance, check-in, photos, daily reports. Next: kits, batch Final Report, project finance.' },
     { n: 2, title: 'Outcomes & communication', text: 'Certificates, messages & alerts, feedback, placements, calendar.' },
     { n: 3, title: 'Money & self-service', text: 'Fees, stipends, expenses, student portal, offline mode.' }
   ];

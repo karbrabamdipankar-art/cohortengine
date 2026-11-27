@@ -13,8 +13,9 @@ import * as students from './pages/students.js';
 import * as courses from './pages/courses.js';
 import * as batches from './pages/batches.js';
 import * as trainers from './pages/trainers.js';
+import * as attendance from './pages/attendance.js';
 
-const PAGES = { dashboard, projects, centres, users, settings, audit, students, courses, batches, trainers, m: soon };
+const PAGES = { dashboard, projects, centres, users, settings, audit, students, courses, batches, trainers, attendance, m: soon };
 let view = null;
 let current = { key: null, instance: null };
 let started = false;

@@ -33,10 +33,12 @@ const ss = { sheets: [Sheet('Sheet1')], getId: () => 'SS1', getUrl: () => 'https
   insertSheet(n) { const s = Sheet(n); this.sheets.push(s); return s; }, getSheets() { return this.sheets; },
   deleteSheet(s) { this.sheets = this.sheets.filter((x) => x !== s); } };
 const folders = {};
+const driveFiles = {};
 function Folder(name) {
   const f = { id: uid(), name, kids: [], getId: () => f.id, getUrl: () => 'https://drive/' + f.id,
     createFolder(n) { const k = Folder(n); f.kids.push(k); folders[k.id] = k; return k; },
     getFoldersByName(n) { const m = f.kids.filter((k) => k.name === n); let i = 0; return { hasNext: () => i < m.length, next: () => m[i++] }; },
+    createFile(blob) { const id = uid(); driveFiles[id] = { blob, folder: f }; return { getId: () => id }; },
     getFiles() { return { hasNext: () => false }; } };
   return f;
 }
@@ -46,7 +48,11 @@ let fetchPayload = null;
 const ctx = {
   console, JSON, Date, Math, Object, Array, String, Number, Error, isNaN, encodeURIComponent,
   SpreadsheetApp: { create: () => ss, openById: () => ss },
-  DriveApp: { createFolder: (n) => { const f = Folder(n); folders[f.id] = f; return f; }, getFolderById: (id) => folders[id], getFileById: () => ({ moveTo() {}, makeCopy() {} }) },
+  DriveApp: {
+    createFolder: (n) => { const f = Folder(n); folders[f.id] = f; return f; },
+    getFolderById: (id) => folders[id],
+    getFileById: (id) => (driveFiles[id] ? { getBlob: () => driveFiles[id].blob } : { moveTo() {}, makeCopy() {} })
+  },
   PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props[k] ?? null, setProperty: (k, v) => { props[k] = String(v); } }) },
   CacheService: { getScriptCache: () => ({ put: (k, v) => { cache[k] = v; }, get: (k) => cache[k] ?? null, remove: (k) => { delete cache[k]; } }) },
   LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
@@ -56,8 +62,11 @@ const ctx = {
     computeHmacSha256Signature: (msg, key) => [...nodeCrypto.createHmac('sha256', key).update(msg).digest()].map(toSigned),
     base64EncodeWebSafe: (bytes) => Buffer.from(bytes.map((b) => b & 255)).toString('base64').replace(/\+/g, '-').replace(/\//g, '_'),
     base64DecodeWebSafe: (s) => [...Buffer.from(s.replace(/-/g, '+').replace(/_/g, '/'), 'base64')].map(toSigned),
-    newBlob: (x) => ({
-      getBytes: () => [...Buffer.from(String(x), 'utf8')].map(toSigned),
+    base64Decode: (s) => [...Buffer.from(s, 'base64')].map(toSigned),
+    base64Encode: (bytes) => Buffer.from(bytes.map((b) => b & 255)).toString('base64'),
+    newBlob: (x, mime, name) => ({
+      name, mime,
+      getBytes: () => (Array.isArray(x) ? x : [...Buffer.from(String(x), 'utf8')].map(toSigned)),
       getDataAsString: () => Buffer.from(x.map((b) => b & 255)).toString('utf8')
     })
   },
@@ -107,7 +116,7 @@ fetchPayload = { aud: 'CID', email: 'boss@example.com', email_verified: 'true', 
 const tok = post({ action: 'auth.login', payload: { idToken: 'x' } }).data.token;
 ok(!!tok, 'login through doPost');
 const meta = post({ action: 'meta.get', token: tok }).data;
-ok(meta.version === '0.2.0' && meta.courses.length === 1, 'meta has version + course');
+ok(/^\d+\.\d+\.\d+$/.test(meta.version) && meta.courses.length === 1, 'meta has version + course');
 const st = post({ action: 'entity.save', token: tok, payload: { entity: 'students', record: { name: 'Asha', phone: '9876543210', id_number: '1234 5678 9012', centre_id: meta.centres[0].id } } });
 ok(st.ok && st.data.id_number_masked === 'XXXX XXXX 9012', 'student saved via Sheets');
 const sheetRow = ss.getSheetByName('Students').cells[1];
@@ -118,6 +127,10 @@ const b = post({ action: 'entity.save', token: tok, payload: { entity: 'batches'
 ok(b.ok && /^JRP-2026-[A-Z]{3}-01$/.test(b.data.code), 'batch via Sheets: ' + (b.data && b.data.code));
 const g = post({ action: 'batch.generate', token: tok, payload: { batch_id: b.data.id } });
 ok(g.ok && g.data.sessions.length === 14, '14 sessions written to Sessions tab');
+const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 250, 0xff, 0xd9]).toString('base64');
+const fid = T.GP.drive.saveFile(['Centres', 'SHL', 'Batches', 'X', 'Photos', '2026-12-01'], 'p.jpg', 'image/jpeg', jpeg);
+ok(driveFiles[fid] && driveFiles[fid].blob.name === 'p.jpg' && driveFiles[fid].folder.name === '2026-12-01', 'photo saved into dated Drive folder');
+ok(T.GP.drive.readFile(fid) === jpeg, 'photo read back byte-for-byte');
 ok(post({ action: 'nope', token: tok }).error.code === 'bad_request', 'unknown action');
 ok(JSON.parse(T.doPost({ postData: { contents: '{bad' } })).error.code === 'bad_request', 'bad JSON handled');
 

@@ -10,12 +10,13 @@
  *   P.now() → ISO string, P.uuid() → string
  *   P.crypto.encrypt(text) / P.crypto.decrypt(blob)
  *   P.drive.ensureFolder(['Centres','SHL','Batches','X']) → folder id or ''
+ *   P.drive.saveFile(path[], name, mime, base64) → file id;  P.drive.readFile(id) → base64
  *   P.sessions.create(data) → token, .get(token) → data|null, .remove(token)
  *   P.verifyLogin(payload) → { email, picture }   (throws ce_err('auth', …))
  *   P.lock(fn) → fn()
  * Keep this file free of `?.` / `??` (older Apps Script parsers) and of platform globals.
  */
-var CE_VERSION = '0.2.0';
+var CE_VERSION = '0.3.0';
 
 /* ====================================================================== */
 /* Schema                                                                 */
@@ -50,6 +51,12 @@ var CE_SCHEMA = {
   BatchStudents: ce_withCommon(['id', 'batch_id', 'student_id', 'status', 'enrolled_on', 'left_on', 'reason']),
   Sessions: ce_withCommon(['id', 'batch_id', 'day_no', 'date', 'start_time', 'end_time', 'trainer_id', 'planned_units', 'status', 'notes']),
   Attendance: ce_withCommon(['id', 'session_id', 'batch_id', 'student_id', 'date', 'status', 'marked_by', 'marked_at']),
+  TrainerCheckins: ce_withCommon(['id', 'session_id', 'batch_id', 'trainer_id', 'date', 'check_in_at', 'check_in_lat', 'check_in_lng',
+    'check_in_accuracy', 'check_in_distance_m', 'check_out_at', 'check_out_lat', 'check_out_lng', 'check_out_distance_m', 'notes']),
+  DailyReports: ce_withCommon(['id', 'session_id', 'batch_id', 'trainer_id', 'date', 'units_covered', 'summary', 'issues',
+    'materials', 'submitted_by', 'submitted_at', 'lat', 'lng']),
+  Photos: ce_withCommon(['id', 'session_id', 'batch_id', 'date', 'file_id', 'thumb', 'caption', 'taken_at', 'lat', 'lng',
+    'accuracy', 'distance_m', 'uploaded_by', 'width', 'height']),
   AuditLog: ['id', 'at', 'user_email', 'action', 'entity', 'record_id', 'summary', 'changes']
 };
 
@@ -771,6 +778,302 @@ function ce_sessionUpdate(P, user, p) {
 }
 
 /* ====================================================================== */
+/* Daily training: attendance, trainer check-in, daily report, photos     */
+/* ====================================================================== */
+var CE_ATT_STATUSES = ['P', 'A', 'L']; // Present, Absent, Late (Late counts as present)
+var CE_TZ_OFFSET_MIN = 330; // India (IST). Used to decide what "today" is.
+
+function ce_localToday(P) { return new Date(Date.parse(P.now()) + CE_TZ_OFFSET_MIN * 60000).toISOString().slice(0, 10); }
+function ce_daysBetween(a, b) { return Math.round((ce_dateToUTC(b) - ce_dateToUTC(a)) / 86400000); }
+
+function ce_distanceM(lat1, lng1, lat2, lng2) {
+  var a1 = Number(lat1), o1 = Number(lng1), a2 = Number(lat2), o2 = Number(lng2);
+  if (!isFinite(a1) || !isFinite(o1) || !isFinite(a2) || !isFinite(o2) || (!a2 && !o2) || (!a1 && !o1)) return '';
+  var R = 6371000, rad = Math.PI / 180;
+  var dLat = (a2 - a1) * rad, dLng = (o2 - o1) * rad;
+  var h = Math.sin(dLat / 2) * Math.sin(dLat / 2) + Math.cos(a1 * rad) * Math.cos(a2 * rad) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  return Math.round(2 * R * Math.asin(Math.sqrt(h)));
+}
+
+/** Loads a training day and checks the user may work on it (module/op), incl. a substitute trainer of that day. */
+function ce_sessionFor(P, user, sessionId, module, op) {
+  ce_require(P, user, module, op);
+  var s = ce_find(P, 'Sessions', sessionId);
+  if (!s) throw ce_err('not_found', 'Training day not found.');
+  var b = ce_find(P, 'Batches', s.batch_id);
+  if (!b) throw ce_err('not_found', 'Batch not found.');
+  var ok = ce_inScope(P, user, CE_ENTITIES.batches, b);
+  var mine = null;
+  if (user.role === 'trainer') {
+    mine = ce_trainerFor(P, user);
+    if (!ok && mine && String(s.trainer_id) === String(mine.id)) ok = true; // substitute for the day
+  }
+  if (!ok) throw ce_err('not_found', 'Training day not found.');
+  return { s: s, b: b, trainer: mine };
+}
+
+/** Trainers may record today and yesterday; Centre Managers and Super Admins any past day. Nobody records the future. */
+function ce_checkRecordDate(P, user, date) {
+  var today = ce_localToday(P);
+  var diff = ce_daysBetween(date, today);
+  if (diff < 0) throw ce_err('validation', 'This training day is in the future (' + date + ').');
+  if (diff > 1 && ['super_admin', 'centre_manager'].indexOf(user.role) === -1) {
+    throw ce_err('validation', 'Records for ' + date + ' can now only be changed by a Centre Manager.');
+  }
+}
+
+/** Students on the roster for a given day: enrolled on/before it and not removed / not left before it. */
+function ce_roster(P, batchId, date) {
+  var studentsById = {};
+  ce_live(P.store.all('Students')).forEach(function (s) { studentsById[s.id] = s; });
+  return ce_live(P.store.all('BatchStudents')).filter(function (x) {
+    if (String(x.batch_id) !== String(batchId) || x.status === 'removed') return false;
+    if (x.status === 'dropped' && x.left_on && ce_dateToUTC(x.left_on) < ce_dateToUTC(date)) return false;
+    return true;
+  }).map(function (x) {
+    var s = studentsById[x.student_id] || {};
+    return { student_id: x.student_id, name: s.name || '(deleted)', phone: s.phone || '', gender: s.gender || '', enrol_status: x.status, left_on: x.left_on || '' };
+  }).sort(function (a, b) { return a.name.localeCompare(b.name); });
+}
+
+function ce_sessionSummary(P, s, b) {
+  var roster = ce_roster(P, b.id, s.date);
+  var att = ce_live(P.store.all('Attendance')).filter(function (a) { return String(a.session_id) === String(s.id); });
+  var present = att.filter(function (a) { return a.status === 'P' || a.status === 'L'; }).length;
+  var photos = ce_live(P.store.all('Photos')).filter(function (p) { return String(p.session_id) === String(s.id); }).length;
+  var report = ce_live(P.store.all('DailyReports')).filter(function (r) { return String(r.session_id) === String(s.id); })[0];
+  var checkin = ce_live(P.store.all('TrainerCheckins')).filter(function (c) { return String(c.session_id) === String(s.id); })[0];
+  return {
+    session: ce_clean(s), batch: { id: b.id, code: b.code, centre_id: b.centre_id, course_id: b.course_id, status: b.status, venue: b.venue },
+    roster_count: roster.length, marked: att.length, present: present, photos: photos,
+    report_submitted: !!(report && report.submitted_at), checked_in: !!(checkin && checkin.check_in_at), checked_out: !!(checkin && checkin.check_out_at)
+  };
+}
+
+/** p: { date } → the training days on that date the user can see (trainers: their own). */
+function ce_sessionsDay(P, user, p) {
+  ce_require(P, user, 'attendance', 'view');
+  var date = p.date || ce_localToday(P);
+  var batches = {};
+  ce_live(P.store.all('Batches')).forEach(function (b) { batches[b.id] = b; });
+  var mine = user.role === 'trainer' ? ce_trainerFor(P, user) : null;
+  var out = ce_live(P.store.all('Sessions')).filter(function (s) {
+    if (String(s.date).slice(0, 10) !== date || s.status === 'Cancelled') return false;
+    var b = batches[s.batch_id];
+    if (!b || b.status === 'Cancelled') return false;
+    if (ce_inScope(P, user, CE_ENTITIES.batches, b)) return true;
+    return !!(mine && String(s.trainer_id) === String(mine.id));
+  }).map(function (s) { return ce_sessionSummary(P, s, batches[s.batch_id]); });
+  return { date: date, today: ce_localToday(P), sessions: out, photos_min: Number(ce_settingsMap(P).photos_min_per_day || 0) };
+}
+
+/** Everything the trainer's day screen needs. */
+function ce_sessionDetail(P, user, p) {
+  var x = ce_sessionFor(P, user, p.session_id, 'attendance', 'view');
+  var s = x.s, b = x.b;
+  var course = ce_find(P, 'Courses', b.course_id) || {};
+  var centre = ce_find(P, 'Centres', b.centre_id) || {};
+  var att = {};
+  ce_live(P.store.all('Attendance')).forEach(function (a) { if (String(a.session_id) === String(s.id)) att[a.student_id] = a.status; });
+  var report = ce_live(P.store.all('DailyReports')).filter(function (r) { return String(r.session_id) === String(s.id); })[0];
+  var checkin = ce_live(P.store.all('TrainerCheckins')).filter(function (c) { return String(c.session_id) === String(s.id); })[0];
+  var photos = ce_live(P.store.all('Photos')).filter(function (ph) { return String(ph.session_id) === String(s.id); })
+    .map(function (ph) { return { id: ph.id, thumb: ph.thumb, caption: ph.caption, taken_at: ph.taken_at, lat: ph.lat, lng: ph.lng, distance_m: ph.distance_m, uploaded_by: ph.uploaded_by, file_id: ph.file_id }; });
+  var days = ce_live(P.store.all('Sessions')).filter(function (z) { return String(z.batch_id) === String(b.id); }).length;
+  var today = ce_localToday(P);
+  var canRecord = true;
+  try { ce_checkRecordDate(P, user, String(s.date).slice(0, 10)); } catch (e) { canRecord = false; }
+  return {
+    session: ce_clean(s), days: days,
+    batch: { id: b.id, code: b.code, status: b.status, venue: b.venue, centre_id: b.centre_id, start_time: b.start_time, end_time: b.end_time },
+    centre: { code: centre.code, name: centre.name, lat: centre.lat, lng: centre.lng },
+    course: { name: course.name, units: ce_json(course.units, []) },
+    roster: ce_roster(P, b.id, s.date), attendance: att,
+    report: report ? ce_clean(report) : null, checkin: checkin ? ce_clean(checkin) : null, photos: photos,
+    photos_min: Number(ce_settingsMap(P).photos_min_per_day || 0), today: today, can_record: canRecord,
+    can_mark: ce_can(P, user, 'attendance', 'create') || ce_can(P, user, 'attendance', 'edit'),
+    can_report: ce_can(P, user, 'daily_reports', 'create') || ce_can(P, user, 'daily_reports', 'edit')
+  };
+}
+
+/** p: { session_id, marks: { student_id: 'P'|'A'|'L' } } */
+function ce_attendanceSave(P, user, p) {
+  var x = ce_sessionFor(P, user, p.session_id, 'attendance', 'create');
+  var s = x.s, b = x.b;
+  var date = String(s.date).slice(0, 10);
+  if (s.status === 'Cancelled') throw ce_err('validation', 'This training day is cancelled.');
+  ce_checkRecordDate(P, user, date);
+  var roster = ce_roster(P, b.id, date).map(function (r) { return String(r.student_id); });
+  var marks = p.marks || {};
+  var existing = {};
+  ce_live(P.store.all('Attendance')).forEach(function (a) { if (String(a.session_id) === String(s.id)) existing[a.student_id] = a; });
+  var now = P.now();
+  var stamp = ce_stamp(P, user.email);
+  var inserts = [], changes = {};
+  var counts = { P: 0, A: 0, L: 0 };
+  Object.keys(marks).forEach(function (sid) {
+    var st = String(marks[sid] || '').toUpperCase();
+    if (CE_ATT_STATUSES.indexOf(st) === -1) throw ce_err('validation', 'Attendance must be P, A or L.');
+    if (roster.indexOf(String(sid)) === -1) throw ce_err('validation', 'Student ' + sid + ' is not in this batch on ' + date + '.');
+    counts[st]++;
+    var cur = existing[sid];
+    if (cur) {
+      if (cur.status !== st) {
+        P.store.update('Attendance', cur, { status: st, marked_by: user.email, marked_at: now, updated_at: now, updated_by: user.email });
+        changes[sid] = [cur.status, st];
+      }
+    } else {
+      var r = { id: P.store.nextId('ATT'), session_id: s.id, batch_id: b.id, student_id: sid, date: date, status: st, marked_by: user.email, marked_at: now };
+      Object.keys(stamp).forEach(function (k) { r[k] = stamp[k]; });
+      inserts.push(r);
+    }
+  });
+  if (inserts.length) P.store.insertMany('Attendance', inserts);
+  if (s.status !== 'Held') P.store.update('Sessions', s, { status: 'Held', updated_at: now, updated_by: user.email });
+  if (['Planned', 'Enrolling'].indexOf(b.status) !== -1) P.store.update('Batches', b, { status: 'Running', updated_at: now, updated_by: user.email });
+  var enrolled = ce_live(P.store.all('Students')).filter(function (st) { return roster.indexOf(String(st.id)) !== -1 && st.status === 'Enrolled'; });
+  enrolled.forEach(function (st) { P.store.update('Students', st, { status: 'In training', updated_at: now, updated_by: user.email }); });
+  var edited = Object.keys(changes).length;
+  ce_audit(P, user.email, inserts.length ? 'attendance' : 'update', 'attendance', s.id,
+    b.code + ' day ' + s.day_no + ' (' + date + '): ' + counts.P + ' present, ' + counts.L + ' late, ' + counts.A + ' absent' + (edited ? '; ' + edited + ' changed' : ''),
+    edited ? changes : null);
+  return ce_sessionDetail(P, user, { session_id: s.id });
+}
+
+/** p: { session_id, mode: 'in'|'out', lat, lng, accuracy } */
+function ce_checkin(P, user, p) {
+  var x = ce_sessionFor(P, user, p.session_id, 'daily_reports', 'create');
+  var s = x.s, b = x.b;
+  var date = String(s.date).slice(0, 10);
+  if (date !== ce_localToday(P)) throw ce_err('validation', 'Check-in is only possible on the training day itself.');
+  var trainer = x.trainer || ce_trainerFor(P, user);
+  var centre = ce_find(P, 'Centres', b.centre_id) || {};
+  var dist = ce_distanceM(p.lat, p.lng, centre.lat, centre.lng);
+  var now = P.now();
+  var row = ce_live(P.store.all('TrainerCheckins')).filter(function (c) { return String(c.session_id) === String(s.id); })[0];
+  if (p.mode === 'out') {
+    if (!row || !row.check_in_at) throw ce_err('validation', 'Check in first.');
+    P.store.update('TrainerCheckins', row, { check_out_at: now, check_out_lat: p.lat || '', check_out_lng: p.lng || '', check_out_distance_m: dist, updated_at: now, updated_by: user.email });
+    ce_audit(P, user.email, 'checkout', 'attendance', s.id, b.code + ' day ' + s.day_no + ' check-out' + (dist !== '' ? ' (' + dist + ' m from centre)' : ''));
+  } else {
+    if (row && row.check_in_at) throw ce_err('validation', 'Already checked in at ' + row.check_in_at + '.');
+    var r = {
+      id: P.store.nextId('CHK'), session_id: s.id, batch_id: b.id, trainer_id: trainer ? trainer.id : '', date: date,
+      check_in_at: now, check_in_lat: p.lat || '', check_in_lng: p.lng || '', check_in_accuracy: p.accuracy || '', check_in_distance_m: dist,
+      check_out_at: '', check_out_lat: '', check_out_lng: '', check_out_distance_m: '', notes: p.lat ? '' : 'Location not available'
+    };
+    var st = ce_stamp(P, user.email); Object.keys(st).forEach(function (k) { r[k] = st[k]; });
+    P.store.insert('TrainerCheckins', r);
+    ce_audit(P, user.email, 'checkin', 'attendance', s.id, b.code + ' day ' + s.day_no + ' check-in' + (dist !== '' ? ' (' + dist + ' m from centre)' : ''));
+  }
+  return ce_sessionDetail(P, user, { session_id: s.id });
+}
+
+/** p: { session_id, units_covered: '1,2', summary, issues, materials, lat, lng, submit } */
+function ce_reportSave(P, user, p) {
+  var x = ce_sessionFor(P, user, p.session_id, 'daily_reports', 'create');
+  var s = x.s, b = x.b;
+  var date = String(s.date).slice(0, 10);
+  ce_checkRecordDate(P, user, date);
+  if (p.submit && !String(p.summary || '').trim()) throw ce_err('validation', 'Write a short summary of the day before submitting.');
+  var now = P.now();
+  var trainer = x.trainer || ce_trainerFor(P, user);
+  var row = ce_live(P.store.all('DailyReports')).filter(function (r) { return String(r.session_id) === String(s.id); })[0];
+  var data = {
+    units_covered: ce_ids(p.units_covered).join(','), summary: String(p.summary || '').trim(), issues: String(p.issues || '').trim(),
+    materials: String(p.materials || '').trim(), lat: p.lat || (row ? row.lat : ''), lng: p.lng || (row ? row.lng : '')
+  };
+  if (p.submit) { data.submitted_by = user.email; data.submitted_at = (row && row.submitted_at) || now; }
+  if (row) {
+    var d = ce_diff(row, data);
+    if (Object.keys(d).length) {
+      data.updated_at = now; data.updated_by = user.email;
+      P.store.update('DailyReports', row, data);
+      ce_audit(P, user.email, 'update', 'daily_reports', s.id, b.code + ' day ' + s.day_no + ' report', d);
+    }
+  } else {
+    var r = { id: P.store.nextId('DRP'), session_id: s.id, batch_id: b.id, trainer_id: trainer ? trainer.id : '', date: date, submitted_by: '', submitted_at: '' };
+    Object.keys(data).forEach(function (k) { r[k] = data[k]; });
+    var st = ce_stamp(P, user.email); Object.keys(st).forEach(function (k) { r[k] = st[k]; });
+    P.store.insert('DailyReports', r);
+    ce_audit(P, user.email, 'create', 'daily_reports', s.id, b.code + ' day ' + s.day_no + ' report' + (p.submit ? ' submitted' : ' draft'));
+  }
+  return ce_sessionDetail(P, user, { session_id: s.id });
+}
+
+/** p: { session_id, data (base64 JPEG, stamped), thumb (small data URL), caption, lat, lng, accuracy, width, height } */
+function ce_photoUpload(P, user, p) {
+  var x = ce_sessionFor(P, user, p.session_id, 'daily_reports', 'create');
+  var s = x.s, b = x.b;
+  var date = String(s.date).slice(0, 10);
+  ce_checkRecordDate(P, user, date);
+  var data = String(p.data || '');
+  if (!data) throw ce_err('validation', 'No photo received.');
+  if (data.length > 8000000) throw ce_err('validation', 'Photo is too large. Please try again (the app shrinks photos automatically).');
+  var thumb = String(p.thumb || '');
+  if (thumb.length > 45000) thumb = '';
+  var centre = ce_find(P, 'Centres', b.centre_id) || {};
+  var id = P.store.nextId('PHO');
+  var name = b.code + '_day' + ce_pad(s.day_no, 2) + '_' + id + '.jpg';
+  var file = P.drive.saveFile(['Centres', centre.code || 'NA', 'Batches', b.code, 'Photos', date], name, 'image/jpeg', data);
+  var r = {
+    id: id, session_id: s.id, batch_id: b.id, date: date, file_id: file || '', thumb: thumb, caption: String(p.caption || '').slice(0, 200),
+    taken_at: P.now(), lat: p.lat || '', lng: p.lng || '', accuracy: p.accuracy || '', distance_m: ce_distanceM(p.lat, p.lng, centre.lat, centre.lng),
+    uploaded_by: user.email, width: p.width || '', height: p.height || ''
+  };
+  var st = ce_stamp(P, user.email); Object.keys(st).forEach(function (k) { r[k] = st[k]; });
+  P.store.insert('Photos', r);
+  ce_audit(P, user.email, 'upload', 'photos', id, b.code + ' day ' + s.day_no + ' class photo' + (r.distance_m !== '' ? ' (' + r.distance_m + ' m from centre)' : ''));
+  return ce_sessionDetail(P, user, { session_id: s.id });
+}
+
+/** Full-size photo for viewing. p: { photo_id } */
+function ce_photoGet(P, user, p) {
+  var ph = ce_find(P, 'Photos', p.photo_id);
+  if (!ph) throw ce_err('not_found', 'Photo not found.');
+  ce_sessionFor(P, user, ph.session_id, 'daily_reports', 'view');
+  var data = ph.file_id ? P.drive.readFile(ph.file_id) : '';
+  return { mime: 'image/jpeg', data: data, thumb: ph.thumb };
+}
+
+/** Removes a photo from the record (the Drive file is kept as evidence). p: { photo_id } */
+function ce_photoDelete(P, user, p) {
+  var ph = ce_find(P, 'Photos', p.photo_id);
+  if (!ph) throw ce_err('not_found', 'Photo not found.');
+  var x = ce_sessionFor(P, user, ph.session_id, 'daily_reports', 'create');
+  ce_checkRecordDate(P, user, String(x.s.date).slice(0, 10));
+  if (ph.uploaded_by !== user.email && ['super_admin', 'centre_manager'].indexOf(user.role) === -1) throw ce_err('forbidden', 'Only the person who uploaded a photo (or a Centre Manager) can remove it.');
+  P.store.update('Photos', ph, { is_deleted: true, updated_at: P.now(), updated_by: user.email });
+  ce_audit(P, user.email, 'delete', 'photos', ph.id, x.b.code + ' day ' + x.s.day_no + ' class photo removed');
+  return ce_sessionDetail(P, user, { session_id: x.s.id });
+}
+
+/** Attendance register for a batch: students × training days. p: { batch_id } */
+function ce_batchRegister(P, user, p) {
+  var b = ce_batchFor(P, user, p.batch_id, 'view');
+  ce_require(P, user, 'attendance', 'view');
+  var sessions = ce_live(P.store.all('Sessions')).filter(function (s) { return String(s.batch_id) === String(b.id); })
+    .sort(function (x, y) { return Number(x.day_no) - Number(y.day_no); });
+  var att = {};
+  ce_live(P.store.all('Attendance')).forEach(function (a) { if (String(a.batch_id) === String(b.id)) att[a.student_id + '|' + a.session_id] = a.status; });
+  var studentsById = {};
+  ce_live(P.store.all('Students')).forEach(function (s) { studentsById[s.id] = s; });
+  var held = sessions.filter(function (s) { return s.status === 'Held'; });
+  var rows = ce_live(P.store.all('BatchStudents')).filter(function (x) { return String(x.batch_id) === String(b.id) && x.status !== 'removed'; }).map(function (x) {
+    var st = studentsById[x.student_id] || {};
+    var marks = sessions.map(function (s) { return att[x.student_id + '|' + s.id] || ''; });
+    var eligible = held.filter(function (s) { return !(x.status === 'dropped' && x.left_on && ce_dateToUTC(s.date) > ce_dateToUTC(x.left_on)); }).length;
+    var present = marks.filter(function (m) { return m === 'P' || m === 'L'; }).length;
+    return { student_id: x.student_id, name: st.name || '(deleted)', status: x.status, marks: marks, present: present, days: eligible, pct: eligible ? Math.round(present * 100 / eligible) : null };
+  }).sort(function (a, c) { return a.name.localeCompare(c.name); });
+  var daily = sessions.map(function (s, i) {
+    var col = rows.map(function (r) { return r.marks[i]; }).filter(Boolean);
+    return { session_id: s.id, day_no: s.day_no, date: s.date, status: s.status, present: col.filter(function (m) { return m !== 'A'; }).length, marked: col.length };
+  });
+  return { batch: { id: b.id, code: b.code }, sessions: daily, students: rows, min_pct: Number((ce_find(P, 'Courses', b.course_id) || {}).min_attendance_pct || ce_settingsMap(P).attendance_min_pct || 0) };
+}
+
+/* ====================================================================== */
 /* Student import (Employment Exchange referral lists)                    */
 /* ====================================================================== */
 var CE_IMPORT_FIELDS = ['name', 'gender', 'dob', 'phone', 'alt_phone', 'email', 'guardian_name', 'guardian_phone', 'address',
@@ -948,6 +1251,15 @@ function ce_route(P, req) {
     case 'batch.generate': return locked(function () { return ce_batchGenerate(P, user, p); });
     case 'session.update': return locked(function () { return ce_sessionUpdate(P, user, p); });
     case 'students.import': return p.commit ? locked(function () { return ce_importStudents(P, user, p); }) : ce_importStudents(P, user, p);
+    case 'sessions.day': return ce_sessionsDay(P, user, p);
+    case 'session.detail': return ce_sessionDetail(P, user, p);
+    case 'attendance.save': return locked(function () { return ce_attendanceSave(P, user, p); });
+    case 'checkin': return locked(function () { return ce_checkin(P, user, p); });
+    case 'report.save': return locked(function () { return ce_reportSave(P, user, p); });
+    case 'photo.upload': return locked(function () { return ce_photoUpload(P, user, p); });
+    case 'photo.get': return ce_photoGet(P, user, p);
+    case 'photo.delete': return locked(function () { return ce_photoDelete(P, user, p); });
+    case 'batch.register': return ce_batchRegister(P, user, p);
     default: throw ce_err('bad_request', 'Unknown action "' + a + '".');
   }
 }

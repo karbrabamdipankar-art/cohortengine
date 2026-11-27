@@ -33,7 +33,10 @@ function load() {
   return db;
 }
 
-function persist() { localStorage.setItem(KEY, JSON.stringify(db)); }
+function persist() {
+  try { localStorage.setItem(KEY, JSON.stringify(db)); }
+  catch (e) { console.warn('Demo storage is full; changes are kept only until you reload.', e); }
+}
 
 function seedSampleStudents() {
   const centre = db.tables.Centres.find((c) => c.code === 'SHL');
@@ -69,7 +72,8 @@ const platform = {
     encrypt: (s) => (s ? 'demo:' + btoa(unescape(encodeURIComponent(s))) : ''),
     decrypt: (b) => (b ? decodeURIComponent(escape(atob(String(b).slice(5)))) : '')
   },
-  drive: { ensureFolder: () => '' },
+  // Demo: full-size photos are not kept (browser storage is small); the thumbnail is shown instead.
+  drive: { ensureFolder: () => '', saveFile: () => '', readFile: () => '' },
   sessions: {
     create: (data) => { const t = 'demo-' + platform.uuid(); db.sessions[t] = data; return t; },
     get: (t) => db.sessions[t] || null,

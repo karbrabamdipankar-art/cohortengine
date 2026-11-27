@@ -20,7 +20,13 @@ function memoryPlatform() {
     now: () => new Date(clock += 1000).toISOString(),
     uuid: () => 'u' + (++n) + 'xxxxxxxxxxxxxxxx',
     crypto: { encrypt: (s) => 'enc:' + Buffer.from(s).toString('base64'), decrypt: (b) => Buffer.from(b.slice(4), 'base64').toString() },
-    drive: { ensureFolder: (path) => 'folder:' + path.join('/') },
+    drive: {
+      ensureFolder: (path) => 'folder:' + path.join('/'),
+      files: {},
+      saveFile(path, name, mime, b64) { const id = 'file' + (++n); this.files[id] = { path: path.join('/'), name, b64 }; return id; },
+      readFile(id) { return this.files[id].b64; }
+    },
+    setClock: (iso) => { clock = Date.parse(iso); },
     sessions: { create: (d) => { const t = 't' + (++n); sessions[t] = d; return t; }, get: (t) => sessions[t] || null, remove: (t) => { delete sessions[t]; } },
     verifyLogin: (p) => ({ email: p.email, picture: '' }),
     lock: (fn) => fn()
@@ -118,6 +124,51 @@ ok(call(TA, 'meta.get').data.trainer_id === trA.id, 'meta gives trainer id');
 const ses = g.sessions[0];
 ok(call(A, 'session.update', { session_id: ses.id, notes: 'Orientation' }).data.notes === 'Orientation', 'session update');
 ok(call(A, 'entity.delete', { entity: 'students', id: s1.data.id }).error.code === 'validation', 'cannot delete enrolled student');
+
+// ---------- 1b: daily training ----------
+P.setClock('2026-12-01T05:00:00Z'); // 10:30 IST on day 1
+call(A, 'entity.save', { entity: 'centres', record: { id: shl.id, lat: '25.5788', lng: '91.8933' } });
+const day = call(TA, 'sessions.day', {}).data;
+ok(day.date === '2026-12-01' && day.sessions.length === 1 && day.sessions[0].roster_count === 3, 'trainer sees today’s session; a student who left on this very day is still on its roster');
+ok(call(TB, 'sessions.day', {}).data.sessions.length === 0, 'other trainer sees nothing');
+const sid = day.sessions[0].session.id;
+const det = call(TA, 'session.detail', { session_id: sid }).data;
+ok(det.can_record && det.course.units.length === 15 && det.photos_min === 2, 'session detail');
+const rosterIds = det.roster.map((r) => r.student_id);
+const marks = {}; rosterIds.forEach((id, i) => { marks[id] = i === 0 ? 'A' : 'P'; });
+const saved = call(TA, 'attendance.save', { session_id: sid, marks });
+ok(saved.ok && Object.keys(saved.data.attendance).length === rosterIds.length, 'attendance saved');
+ok(saved.data.session.status === 'Held' && P.tables.Batches.find((b) => b.id === b1.data.id).status === 'Running', 'day Held, batch Running');
+ok(P.tables.Students.find((s) => s.id === rosterIds[1]).status === 'In training', 'student In training');
+ok(call(TA, 'attendance.save', { session_id: sid, marks: { [imp[0]]: 'P' } }).error.code === 'validation', 'student not in batch rejected');
+ok(call(TA, 'attendance.save', { session_id: sid, marks: { [rosterIds[0]]: 'X' } }).error.code === 'validation', 'bad status rejected');
+const day2 = g.sessions[1].id;
+ok(/future/.test(call(TA, 'attendance.save', { session_id: day2, marks: { [rosterIds[0]]: 'P' } }).error.message), 'future day rejected');
+ok(call(TB, 'attendance.save', { session_id: sid, marks }).error.code === 'not_found', 'other trainer cannot mark');
+ok(call(V, 'attendance.save', { session_id: sid, marks }).error.code === 'forbidden', 'viewer cannot mark');
+const ci = call(TA, 'checkin', { session_id: sid, lat: 25.5790, lng: 91.8935, accuracy: 20 });
+ok(ci.ok && Number(ci.data.checkin.check_in_distance_m) < 50, 'check-in near centre: ' + (ci.data && ci.data.checkin.check_in_distance_m) + ' m');
+ok(/Already/.test(call(TA, 'checkin', { session_id: sid, lat: 1, lng: 1 }).error.message), 'double check-in rejected');
+ok(call(TA, 'checkin', { session_id: sid, mode: 'out', lat: 25.5, lng: 91.9 }).data.checkin.check_out_at !== '', 'check-out');
+ok(/summary/.test(call(TA, 'report.save', { session_id: sid, units_covered: '1,2', submit: true }).error.message), 'submit needs summary');
+const rp = call(TA, 'report.save', { session_id: sid, units_covered: '1, 2', summary: 'Covered units 1 and 2', issues: '', submit: true }).data;
+ok(rp.report.submitted_at && rp.report.units_covered === '1,2', 'report submitted');
+const ph = call(TA, 'photo.upload', { session_id: sid, data: 'QUJD', thumb: 'data:image/jpeg;base64,AA', caption: 'Group', lat: 25.5788, lng: 91.8933 }).data;
+ok(ph.photos.length === 1 && ph.photos[0].distance_m === 0, 'photo uploaded with distance 0');
+ok(P.drive.files[P.tables.Photos[0].file_id].path === 'Centres/SHL/Batches/JRP-2026-SHL-01/Photos/2026-12-01', 'photo stored in batch/date folder');
+ok(call(TA, 'photo.get', { photo_id: ph.photos[0].id }).data.data === 'QUJD', 'photo.get returns file');
+ok(call(TB, 'photo.get', { photo_id: ph.photos[0].id }).error.code === 'not_found', 'other trainer cannot fetch photo');
+const sum = call(A, 'sessions.day', { date: '2026-12-01' }).data.sessions[0];
+ok(sum.photos === 1 && sum.report_submitted && sum.checked_in && sum.present === rosterIds.length - 1, 'day summary counts');
+P.setClock('2026-12-04T05:00:00Z'); // three days later
+ok(/Centre Manager/.test(call(TA, 'attendance.save', { session_id: sid, marks: { [rosterIds[0]]: 'P' } }).error.message), 'trainer locked out of old day');
+ok(call(TA, 'session.detail', { session_id: sid }).data.can_record === false, 'detail shows locked');
+const fix = call(M, 'attendance.save', { session_id: sid, marks: { [rosterIds[0]]: 'L' } });
+ok(fix.ok && fix.data.attendance[rosterIds[0]] === 'L', 'manager corrects old day');
+ok(P.tables.AuditLog.some((a) => a.entity === 'attendance' && /changed/.test(a.summary)), 'correction audited with change');
+ok(/training day itself/.test(call(TA, 'checkin', { session_id: sid }).error.message), 'no check-in on another day');
+const reg = call(A, 'batch.register', { batch_id: b1.data.id }).data;
+ok(reg.sessions.length === 14 && reg.students.every((r) => r.pct === 100) && reg.min_pct === 80, 'register: everyone 100% after correction');
 
 // Regression: Phase 0 rules still hold
 ok(/own account/.test(call(A, 'entity.setActive', { entity: 'users', id: meta.me.id, active: false }).error.message), 'cannot deactivate self');

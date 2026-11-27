@@ -36,7 +36,7 @@ export function showLogin(root, { message, onSignedIn }) {
   function renderButtons() {
     clear(body);
     if (DEMO) {
-      body.append(h('div', { class: 'login-msg' }, 'Demo mode: no server is connected yet. Pick a role to explore. Data stays in this browser only.'));
+      body.append(h('div', { class: 'login-msg' }, 'Demo mode with sample data. Pick a role to explore. Everything stays in this browser only and never reaches the real records.'));
       const box = h('div', { class: 'demo-roles' });
       body.append(box);
       import('../mock.js').then((m) => {

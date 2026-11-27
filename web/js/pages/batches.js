@@ -117,6 +117,7 @@ function openBatch(record, ctx) {
       ['students', `Students (${active}/${b.capacity || '–'})`],
       ['schedule', `Schedule (${data.sessions.length} days)`]
     ];
+    if (can('attendance') && data.sessions.length) tabs.push(['register', 'Attendance register']);
     const bar = h('div', { class: 'ptabs' }, tabs.map(([k, l]) => h('button', { class: 'ptab' + (tab === k ? ' active' : ''), onclick: () => { tab = k; render(); } }, l)));
     const body = h('div');
     panel.setBody(h('div', null, bar, body));
@@ -124,6 +125,34 @@ function openBatch(record, ctx) {
     if (tab === 'overview') overview(body);
     if (tab === 'students') students(body);
     if (tab === 'schedule') schedule(body);
+    if (tab === 'register') register(body);
+  }
+
+  /* ---------- Attendance register ---------- */
+  async function register(body) {
+    body.append(h('div', { style: { padding: '20px' } }, spinner(), ' Loading register…'));
+    let reg;
+    try { reg = await api.batchRegister(data.batch.id); } catch (e) { clear(body).append(emptyState('Could not load', e.message)); return; }
+    const csv = () => {
+      const head = ['Student', ...reg.sessions.map((s) => `Day ${s.day_no} (${s.date})`), 'Present', 'Days held', '%', 'Status'];
+      const lines = [head, ...reg.students.map((r) => [r.name, ...r.marks, r.present, r.days, r.pct ?? '', r.status === 'dropped' ? 'Dropped out' : 'Active'])];
+      return lines.map((l) => l.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
+    };
+    clear(body).append(
+      h('div', { style: { display: 'flex', gap: '10px', alignItems: 'center', marginBottom: '12px', flexWrap: 'wrap' } },
+        h('div', { class: 'muted' }, `P present · L late (counts as present) · A absent. Minimum for completion: ${reg.min_pct}%.`),
+        h('span', { style: { flex: 1 } }),
+        h('a', { class: 'btn btn-light', href: 'data:text/csv;charset=utf-8,' + encodeURIComponent(csv()), download: `${reg.batch.code}-attendance.csv` }, 'Download CSV')),
+      h('div', { class: 'card' }, h('div', { class: 'table-wrap' }, h('table', { class: 'grid register' },
+        h('thead', null, h('tr', null, h('th', null, 'Student'),
+          reg.sessions.map((s) => h('th', { title: `${s.date} · ${s.status}` }, `D${s.day_no}`)), h('th', null, 'Present'), h('th', null, '%'))),
+        h('tbody', null,
+          reg.students.map((r) => h('tr', null,
+            h('td', null, h('b', null, r.name), r.status === 'dropped' ? h('div', { class: 'cell-sub' }, 'Dropped out') : null),
+            r.marks.map((m) => h('td', null, h('span', { class: 'mk ' + (m || 'none') }, m || '·'))),
+            h('td', null, `${r.present}/${r.days}`),
+            h('td', { class: r.pct !== null && r.pct < reg.min_pct ? 'low' : '' }, r.pct === null ? '—' : r.pct + '%'))),
+          h('tr', null, h('td', null, h('b', null, 'Present that day')), reg.sessions.map((s) => h('td', { class: 'muted' }, s.marked ? s.present : '·')), h('td'), h('td')))))));
   }
 
   /* ---------- Overview ---------- */
