@@ -17,7 +17,7 @@
  *   P.lock(fn) → fn()
  * Keep this file free of `?.` / `??` (older Apps Script parsers) and of platform globals.
  */
-var CE_VERSION = '0.8.0';
+var CE_VERSION = '0.9.0';
 
 /* ====================================================================== */
 /* Schema                                                                 */
@@ -88,6 +88,10 @@ var CE_SCHEMA = {
     'batch_id', 'centre_id', 'category', 'description', 'priority', 'is_anonymous', 'is_sensitive', 'status',
     'assigned_user_id', 'due_date', 'resolution', 'resolved_at', 'closed_at']),
   Notes: ce_withCommon(['id', 'entity', 'record_id', 'kind', 'text']),
+  MessageTemplates: ce_withCommon(['id', 'name', 'purpose', 'channel', 'subject', 'body', 'active']),
+  Messages: ce_withCommon(['id', 'channel', 'template_id', 'to_type', 'to_id', 'to_name', 'to_address', 'subject', 'body', 'status', 'batch_id', 'campaign_id', 'sent_at', 'opened_at', 'error']),
+  Announcements: ce_withCommon(['id', 'title', 'body', 'audience', 'audience_value', 'pinned', 'expires_on']),
+  AnnouncementReads: ce_withCommon(['id', 'announcement_id', 'user_id', 'read_at']),
   Assessments: ce_withCommon(['id', 'batch_id', 'centre_id', 'name', 'type', 'date', 'assessor_type', 'assessor_name', 'components', 'pass_pct', 'status', 'notes']),
   AssessmentMarks: ce_withCommon(['id', 'assessment_id', 'batch_id', 'student_id', 'scores', 'total', 'max_total', 'pct', 'result', 'grade', 'absent']),
   Certificates: ce_withCommon(['id', 'cert_no', 'verify_code', 'student_id', 'batch_id', 'centre_id', 'course_id', 'project_id', 'project_code',
@@ -208,6 +212,8 @@ var CE_ENTITIES = {
     scope: [{ field: 'centre_pref_id', userField: 'centre_ids' }]
   },
   tasks: { tab: 'Tasks', module: 'tasks', prefix: 'TSK', required: ['title'] },
+  templates: { tab: 'MessageTemplates', module: 'messaging', prefix: 'TPL', required: ['name', 'body'], hasActive: true },
+  announcements: { tab: 'Announcements', module: 'messaging', prefix: 'ANN', required: ['title', 'body'] },
   assessments: {
     tab: 'Assessments', module: 'assessments', prefix: 'ASM', required: ['batch_id', 'name', 'date'],
     scope: [{ field: 'centre_id', userField: 'centre_ids' }]
@@ -382,6 +388,7 @@ function ce_inScope(P, user, def, row) {
     var mc = ce_ids(user.centre_ids);
     return user.role === 'centre_manager' && !!row.centre_id && (!mc.length || mc.indexOf(String(row.centre_id)) !== -1);
   }
+  if (def.tab === 'Announcements') return ce_annVisible(P, user, row);
   if (def.tab === 'Complaints') {
     var mineC = isOwn || String(row.assigned_user_id) === String(user.id);
     if (ce_true(row.is_sensitive) || user.role === 'trainer') return mineC;
@@ -763,7 +770,7 @@ CE_HOOKS.complaints = {
 /* ====================================================================== */
 /* Notes (calls, comments) on enquiries, tasks and complaints             */
 /* ====================================================================== */
-var CE_NOTE_ENTITIES = { enquiries: 'Enquiries', tasks: 'Tasks', complaints: 'Complaints' };
+var CE_NOTE_ENTITIES = { enquiries: 'Enquiries', tasks: 'Tasks', complaints: 'Complaints', students: 'Students' };
 
 function ce_noteTarget(P, user, entity, id) {
   if (!CE_NOTE_ENTITIES[entity]) throw ce_err('bad_request', 'Notes are not available here.');
@@ -776,8 +783,14 @@ function ce_noteTarget(P, user, entity, id) {
 
 function ce_notesList(P, user, p) {
   ce_noteTarget(P, user, p.entity, p.id);
-  return ce_live(P.store.all('Notes')).filter(function (n) { return n.entity === p.entity && String(n.record_id) === String(p.id); })
-    .sort(function (a, c) { return String(c.created_at).localeCompare(String(a.created_at)); }).map(ce_clean);
+  var list = ce_live(P.store.all('Notes')).filter(function (n) { return n.entity === p.entity && String(n.record_id) === String(p.id); }).map(ce_clean);
+  // Messages sent to this person appear on the same timeline.
+  var types = p.entity === 'students' ? ['student', 'guardian'] : p.entity === 'enquiries' ? ['enquiry'] : [];
+  if (types.length) ce_live(P.store.all('Messages')).forEach(function (m) {
+    if (types.indexOf(m.to_type) === -1 || String(m.to_id) !== String(p.id)) return;
+    list.push({ id: m.id, kind: 'message', channel: m.channel, status: m.status, to_type: m.to_type, subject: m.subject, text: m.body, created_at: m.created_at, created_by: m.created_by });
+  });
+  return list.sort(function (a, c) { return String(c.created_at).localeCompare(String(a.created_at)); });
 }
 
 /** p: { entity, id, kind: note|call|whatsapp|visit|comment, text } */
@@ -842,7 +855,7 @@ function ce_publicEnquiry(P, p) {
 /** Counts shown on the dashboard and as menu badges. */
 function ce_myCounts(P, user) {
   var today = ce_localToday(P);
-  var out = { tasks_overdue: 0, tasks_today: 0, complaints_open: 0, complaints_overdue: 0, followups_due: 0 };
+  var out = { tasks_overdue: 0, tasks_today: 0, complaints_open: 0, complaints_overdue: 0, followups_due: 0, inbox_unread: ce_annUnread(P, user) };
   if (ce_can(P, user, 'tasks', 'view')) {
     ce_live(P.store.all('Tasks')).forEach(function (t) {
       if (String(t.assignee_user_id) !== String(user.id) || t.status === 'Done' || t.status === 'Cancelled' || !t.due_date) return;
@@ -3168,6 +3181,284 @@ function ce_qrPngBase64(text, scale) {
 }
 
 /* ====================================================================== */
+/* 2b: Messages (WhatsApp click-to-send, email), templates, staff inbox   */
+/* ====================================================================== */
+var CE_MSG_CHANNELS = ['whatsapp', 'email'];
+var CE_MSG_MAX = 300; // recipients per send
+var CE_MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+function ce_fmtDay(d) {
+  var m = String(d || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return m ? Number(m[3]) + ' ' + CE_MONTHS_SHORT[Number(m[2]) - 1] + ' ' + m[1] : String(d || '');
+}
+
+CE_HOOKS.templates = {
+  validate: function (P, user, merged, current, isNew, data) {
+    var ch = String(merged.channel || 'Any');
+    if (['Any', 'WhatsApp', 'Email'].indexOf(ch) === -1) throw ce_err('validation', 'Channel must be Any, WhatsApp or Email.');
+    data.channel = ch;
+    if (String(merged.body || '').length > 4000) throw ce_err('validation', 'Message is too long (4000 characters at most).');
+    if (isNew && merged.active === undefined) data.active = true;
+  }
+};
+
+CE_HOOKS.announcements = {
+  validate: function (P, user, merged, current, isNew, data) {
+    if (['super_admin', 'centre_manager'].indexOf(user.role) === -1) throw ce_err('forbidden', 'Only a Super Admin or Centre Manager can post announcements.');
+    var aud = String(merged.audience || 'all');
+    if (['all', 'role', 'centre'].indexOf(aud) === -1) throw ce_err('validation', 'Choose who should see it.');
+    data.audience = aud;
+    if (aud === 'role' && !CE_ROLES.some(function (r) { return r.key === merged.audience_value; })) throw ce_err('validation', 'Choose a role.');
+    if (aud === 'centre' && !ce_find(P, 'Centres', merged.audience_value)) throw ce_err('validation', 'Choose a centre.');
+    if (user.role === 'centre_manager') {
+      var mine = ce_ids(user.centre_ids);
+      if (aud !== 'centre' || (mine.length && mine.indexOf(String(merged.audience_value)) === -1)) throw ce_err('forbidden', 'Centre Managers can post only to their own centre.');
+    }
+    if (merged.expires_on && isNaN(ce_dateToUTC(merged.expires_on))) throw ce_err('validation', 'Expiry date is not valid.');
+    if (String(merged.body || '').length > 5000) throw ce_err('validation', 'Announcement is too long.');
+  }
+};
+
+/** Phone → digits with country code (India by default), for wa.me links. */
+function ce_waNumber(phone) {
+  var d = String(phone || '').replace(/\D/g, '');
+  if (d.length === 11 && d.charAt(0) === '0') d = d.slice(1);
+  if (d.length === 10) d = '91' + d;
+  return d.length >= 11 && d.length <= 15 ? d : '';
+}
+
+/** Collect recipients. p.audience: { type: batch|students|enquiries|staff|person, ... } */
+function ce_msgRecipients(P, user, aud) {
+  aud = aud || {};
+  var out = [];
+  var students = {};
+  ce_live(P.store.all('Students')).forEach(function (s) { students[s.id] = s; });
+  var addStudent = function (s, who, batch) {
+    if (who !== 'guardians') out.push({ to_type: 'student', to_id: s.id, name: s.name, phone: s.phone, email: s.email, student: s, batch: batch });
+    if (who !== 'students') out.push({ to_type: 'guardian', to_id: s.id, name: s.guardian_name || ('Guardian of ' + s.name), phone: s.guardian_phone, email: '', student: s, batch: batch });
+  };
+  if (aud.type === 'batch') {
+    var b = ce_batchFor(P, user, aud.batch_id, 'view');
+    ce_live(P.store.all('BatchStudents')).filter(function (x) { return String(x.batch_id) === String(b.id) && x.status !== 'removed' && (aud.include_dropped || x.status !== 'dropped'); })
+      .forEach(function (x) { if (students[x.student_id]) addStudent(students[x.student_id], aud.who || 'students', b); });
+  } else if (aud.type === 'students') {
+    ce_require(P, user, 'students', 'view');
+    (aud.ids || []).forEach(function (id) {
+      var s = students[id];
+      if (!s || !ce_inScope(P, user, CE_ENTITIES.students, s)) throw ce_err('not_found', 'Student ' + id + ' not found.');
+      addStudent(s, aud.who || 'students', aud.batch_id ? ce_find(P, 'Batches', aud.batch_id) : null);
+    });
+  } else if (aud.type === 'enquiries') {
+    ce_require(P, user, 'enquiries', 'view');
+    var finals = ce_enquiryStages(P).filter(function (s) { return s.final; }).map(function (s) { return s.value; });
+    ce_live(P.store.all('Enquiries')).forEach(function (e) {
+      if (!ce_inScope(P, user, CE_ENTITIES.enquiries, e)) return;
+      if (aud.ids && aud.ids.length) { if (aud.ids.indexOf(e.id) === -1) return; }
+      else {
+        if (aud.stage ? e.stage !== aud.stage : finals.indexOf(e.stage) !== -1) return;
+        if (aud.centre_id && String(e.centre_pref_id) !== String(aud.centre_id)) return;
+      }
+      out.push({ to_type: 'enquiry', to_id: e.id, name: e.name, phone: e.phone, email: e.email, enquiry: e });
+    });
+  } else if (aud.type === 'staff') {
+    if (['super_admin', 'centre_manager'].indexOf(user.role) === -1) throw ce_err('forbidden', 'Only a Super Admin or Centre Manager can message staff in bulk.');
+    var mine = ce_ids(user.centre_ids);
+    ce_live(P.store.all('Users')).forEach(function (u) {
+      if (!ce_true(u.active) || String(u.id) === String(user.id)) return;
+      if (aud.role && u.role !== aud.role) return;
+      var uc = ce_ids(u.centre_ids);
+      if (aud.centre_id && uc.indexOf(String(aud.centre_id)) === -1) return;
+      if (user.role === 'centre_manager' && mine.length && !uc.some(function (c) { return mine.indexOf(c) !== -1; })) return;
+      out.push({ to_type: 'user', to_id: u.id, name: u.name, phone: u.phone, email: u.email, user: u });
+    });
+  } else throw ce_err('validation', 'Choose who to send to.');
+  return out;
+}
+
+/** Values for {placeholders}. */
+function ce_msgVars(P, r, extra) {
+  var s = ce_settingsMap(P);
+  var v = {
+    name: r.name || '', first_name: String(r.name || '').split(' ')[0], phone: r.phone || '',
+    org_name: s.org_name || '', org_phone: s.org_phone || '', org_email: s.org_email || '', org_address: s.org_address || '', org_website: s.org_website || '',
+    today: ce_fmtDay(ce_localToday(P))
+  };
+  if (r.student) { v.student_name = r.student.name; v.guardian_name = r.student.guardian_name || ''; v.student_id = r.student.id; }
+  if (r.enquiry) { v.student_name = r.enquiry.name; v.next_followup = ce_fmtDay(r.enquiry.next_followup_date); }
+  var b = r.batch;
+  if (!b && r.student) {
+    var enr = ce_live(P.store.all('BatchStudents')).filter(function (x) { return String(x.student_id) === String(r.student.id) && x.status !== 'removed'; })
+      .map(function (x) { return ce_find(P, 'Batches', x.batch_id); }).filter(Boolean).sort(function (a, c) { return String(c.start_date).localeCompare(String(a.start_date)); });
+    b = enr[0] || null;
+  }
+  if (b) {
+    var course = ce_find(P, 'Courses', b.course_id) || {}, centre = ce_find(P, 'Centres', b.centre_id) || {};
+    var today = ce_localToday(P);
+    var next = ce_live(P.store.all('Sessions')).filter(function (x) { return String(x.batch_id) === String(b.id) && x.status !== 'Cancelled' && x.date >= today; })
+      .sort(function (a, c) { return String(a.date).localeCompare(String(c.date)); })[0];
+    v.batch_code = b.code; v.course = course.name || ''; v.centre = centre.name || ''; v.centre_address = centre.address || centre.name || '';
+    v.venue = b.venue || centre.name || ''; v.start_date = ce_fmtDay(b.start_date); v.end_date = ce_fmtDay(b.end_date);
+    v.start_time = b.start_time || ''; v.end_time = b.end_time || ''; v.next_class_date = next ? ce_fmtDay(next.date) : '';
+    if (r.student) {
+      var cert = ce_live(P.store.all('Certificates')).filter(function (c) { return String(c.batch_id) === String(b.id) && String(c.student_id) === String(r.student.id) && c.status !== 'Revoked'; })[0];
+      if (cert) { v.cert_no = cert.cert_no; v.grade = cert.grade; v.verify_url = (s.public_site_url || '') + 'verify.html?c=' + cert.verify_code; }
+      var fin = ce_finalResults(P, b.id).results[r.student.id];
+      if (fin) { v.result = fin.result; if (!v.grade) v.grade = fin.grade; v.score = fin.pct === null ? '' : fin.pct + '%'; }
+    }
+  }
+  Object.keys(extra || {}).forEach(function (k) { if (extra[k] !== undefined && extra[k] !== null && String(extra[k]) !== '') v[k] = String(extra[k]); });
+  return v;
+}
+function ce_msgRender(text, vars) {
+  var missing = [];
+  var out = String(text || '').replace(/\{(\w+)\}/g, function (m, k) {
+    if (vars[k] !== undefined && vars[k] !== '') return vars[k];
+    if (missing.indexOf(k) === -1) missing.push(k);
+    return m;
+  });
+  return { text: out, missing: missing };
+}
+
+function ce_msgBuild(P, user, p) {
+  ce_require(P, user, 'messaging', 'create');
+  var channel = String(p.channel || '');
+  if (CE_MSG_CHANNELS.indexOf(channel) === -1) throw ce_err('validation', 'Choose WhatsApp or email.');
+  var tpl = p.template_id ? ce_find(P, 'MessageTemplates', p.template_id) : null;
+  var body = String(p.body !== undefined && p.body !== '' ? p.body : (tpl ? tpl.body : '')).trim();
+  var subject = String(p.subject !== undefined && p.subject !== '' ? p.subject : (tpl ? tpl.subject : '')).trim();
+  if (!body) throw ce_err('validation', 'Write the message.');
+  if (channel === 'email' && !subject) throw ce_err('validation', 'Email needs a subject.');
+  var rec = ce_msgRecipients(P, user, p.audience);
+  var items = [], skipped = [], seen = {};
+  rec.forEach(function (r) {
+    var addr = channel === 'whatsapp' ? ce_waNumber(r.phone) : String(r.email || '').trim().toLowerCase();
+    if (!addr || (channel === 'email' && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(addr))) { skipped.push({ name: r.name, to_type: r.to_type, reason: channel === 'whatsapp' ? 'No valid mobile number' : 'No email address' }); return; }
+    if (seen[addr]) { skipped.push({ name: r.name, to_type: r.to_type, reason: 'Same ' + (channel === 'whatsapp' ? 'number' : 'email') + ' as ' + seen[addr] }); return; }
+    seen[addr] = r.name;
+    var vars = ce_msgVars(P, r, p.vars);
+    var b = ce_msgRender(body, vars), sj = ce_msgRender(subject, vars);
+    items.push({ to_type: r.to_type, to_id: r.to_id, name: r.name, address: addr, subject: sj.text, body: b.text,
+      missing: b.missing.concat(sj.missing.filter(function (k) { return b.missing.indexOf(k) === -1; })), batch_id: r.batch ? r.batch.id : (p.audience && p.audience.batch_id) || '' });
+  });
+  if (items.length > CE_MSG_MAX) throw ce_err('validation', 'Too many recipients (' + items.length + '). Send to at most ' + CE_MSG_MAX + ' at a time.');
+  return { channel: channel, template: tpl, items: items, skipped: skipped };
+}
+
+function ce_msgPreview(P, user, p) {
+  var x = ce_msgBuild(P, user, p);
+  return { channel: x.channel, items: x.items, skipped: x.skipped, email_quota: x.channel === 'email' && P.mail ? P.mail.quota() : null };
+}
+
+/** Creates the message log. Email is sent now; WhatsApp messages are "prepared" and opened one by one in WhatsApp. */
+function ce_msgSend(P, user, p) {
+  var x = ce_msgBuild(P, user, p);
+  if (!x.items.length) throw ce_err('validation', 'Nobody to send to: ' + (x.skipped.length ? x.skipped.length + ' recipient(s) have no ' + (x.channel === 'whatsapp' ? 'mobile number.' : 'email address.') : 'the list is empty.'));
+  if (x.channel === 'email') {
+    if (!P.mail) throw ce_err('unavailable', 'Email is not set up on this server.');
+    var q = P.mail.quota();
+    if (x.items.length > q) throw ce_err('quota', 'Google allows ' + q + ' more email(s) today; this needs ' + x.items.length + '. Send the rest tomorrow or use WhatsApp.');
+  }
+  var s = ce_settingsMap(P);
+  var campaign = 'C' + String(P.uuid()).replace(/[^0-9a-z]/gi, '').slice(0, 10);
+  var rows = x.items.map(function (it) {
+    var row = { id: P.store.nextId('MSG'), channel: x.channel, template_id: x.template ? x.template.id : '', to_type: it.to_type, to_id: it.to_id, to_name: it.name,
+      to_address: it.address, subject: it.subject, body: it.body, status: 'prepared', batch_id: it.batch_id || '', campaign_id: campaign, sent_at: '', opened_at: '', error: '' };
+    if (x.channel === 'email') {
+      try {
+        P.mail.send({ to: it.address, subject: it.subject, body: it.body, name: s.org_name || 'CohortEngine', replyTo: s.org_email || '' });
+        row.status = 'sent'; row.sent_at = P.now();
+      } catch (e) { row.status = 'failed'; row.error = String(e.message || e).slice(0, 300); }
+    }
+    var st = ce_stamp(P, user.email); Object.keys(st).forEach(function (k) { row[k] = st[k]; });
+    return row;
+  });
+  P.store.insertMany('Messages', rows);
+  var sent = rows.filter(function (r) { return r.status === 'sent'; }).length;
+  ce_audit(P, user.email, 'message', 'messages', campaign, (x.channel === 'email' ? 'Emailed ' + sent + ' of ' + rows.length : 'Prepared ' + rows.length + ' WhatsApp message(s)') + (x.template ? ' (' + x.template.name + ')' : ''));
+  return { campaign_id: campaign, channel: x.channel, items: rows.map(ce_clean), skipped: x.skipped };
+}
+
+function ce_msgVisible(P, user, m) {
+  if (user.role === 'super_admin' || String(m.created_by).toLowerCase() === String(user.email).toLowerCase()) return true;
+  if (m.batch_id) { var b = ce_find(P, 'Batches', m.batch_id); if (b && ce_inScope(P, user, CE_ENTITIES.batches, b)) return true; }
+  if (m.to_type === 'student' || m.to_type === 'guardian') { var s = ce_find(P, 'Students', m.to_id); return !!s && ce_can(P, user, 'students', 'view') && ce_inScope(P, user, CE_ENTITIES.students, s); }
+  if (m.to_type === 'enquiry') { var e = ce_find(P, 'Enquiries', m.to_id); return !!e && ce_can(P, user, 'enquiries', 'view') && ce_inScope(P, user, CE_ENTITIES.enquiries, e); }
+  return user.role === 'centre_manager' && m.to_type === 'user';
+}
+
+/** p: { message_id, status: opened|sent|failed } — WhatsApp progress. */
+function ce_msgMark(P, user, p) {
+  ce_require(P, user, 'messaging', 'create');
+  var m = ce_find(P, 'Messages', p.message_id);
+  if (!m || !ce_msgVisible(P, user, m)) throw ce_err('not_found', 'Message not found.');
+  if (m.channel !== 'whatsapp') throw ce_err('validation', 'Only WhatsApp messages are marked by hand.');
+  var st = String(p.status || '');
+  if (['opened', 'sent', 'failed'].indexOf(st) === -1) throw ce_err('validation', 'Unknown status.');
+  var ch = { status: st, updated_at: P.now(), updated_by: user.email };
+  if (st === 'opened' && !m.opened_at) ch.opened_at = P.now();
+  if (st === 'sent') { ch.sent_at = P.now(); if (!m.opened_at) ch.opened_at = ch.sent_at; }
+  P.store.update('Messages', m, ch);
+  return ce_clean(ce_find(P, 'Messages', m.id));
+}
+
+/** Message history. p: { to_type, to_id, batch_id, campaign_id, channel, q, limit } */
+function ce_msgLog(P, user, p) {
+  ce_require(P, user, 'messaging', 'view');
+  var q = String(p.q || '').toLowerCase();
+  var list = ce_live(P.store.all('Messages')).filter(function (m) {
+    if (p.to_id && (String(m.to_id) !== String(p.to_id) || (p.to_type && m.to_type !== p.to_type && !(p.to_type === 'student' && m.to_type === 'guardian')))) return false;
+    if (p.batch_id && String(m.batch_id) !== String(p.batch_id)) return false;
+    if (p.campaign_id && m.campaign_id !== p.campaign_id) return false;
+    if (p.channel && m.channel !== p.channel) return false;
+    if (q && [m.to_name, m.to_address, m.subject, m.body].join(' ').toLowerCase().indexOf(q) === -1) return false;
+    return ce_msgVisible(P, user, m);
+  }).sort(function (a, c) { return String(c.created_at).localeCompare(String(a.created_at)); });
+  return list.slice(0, Math.min(Number(p.limit) || 500, 2000)).map(ce_clean);
+}
+
+/* ---------- Staff inbox (announcements) ---------- */
+function ce_annVisible(P, user, a) {
+  if (user.role === 'super_admin' || String(a.created_by).toLowerCase() === String(user.email).toLowerCase()) return true;
+  if (a.expires_on && a.expires_on < ce_localToday(P)) return false;
+  if (a.audience === 'all') return true;
+  if (a.audience === 'role') return a.audience_value === user.role;
+  if (a.audience === 'centre') { var mine = ce_ids(user.centre_ids); return !mine.length || mine.indexOf(String(a.audience_value)) !== -1; }
+  return false;
+}
+function ce_annList(P, user) {
+  var reads = {};
+  ce_live(P.store.all('AnnouncementReads')).forEach(function (r) { if (String(r.user_id) === String(user.id)) reads[r.announcement_id] = r.read_at; });
+  var users = {};
+  ce_live(P.store.all('Users')).forEach(function (u) { users[String(u.email).toLowerCase()] = u.name; });
+  var today = ce_localToday(P);
+  return ce_live(P.store.all('Announcements')).filter(function (a) { return ce_annVisible(P, user, a); }).map(function (a) {
+    var r = ce_clean(a);
+    r.read_at = reads[a.id] || ''; r.author = users[String(a.created_by).toLowerCase()] || a.created_by;
+    r.expired = !!(a.expires_on && a.expires_on < today);
+    r.can_edit = user.role === 'super_admin' || String(a.created_by).toLowerCase() === String(user.email).toLowerCase();
+    return r;
+  }).sort(function (a, c) { return (ce_true(c.pinned) - ce_true(a.pinned)) || String(c.created_at).localeCompare(String(a.created_at)); });
+}
+function ce_annRead(P, user, p) {
+  var a = ce_find(P, 'Announcements', p.id);
+  if (!a || !ce_annVisible(P, user, a)) throw ce_err('not_found', 'Announcement not found.');
+  var have = ce_live(P.store.all('AnnouncementReads')).some(function (r) { return String(r.user_id) === String(user.id) && String(r.announcement_id) === String(a.id); });
+  if (!have) {
+    var row = { id: P.store.nextId('ANR'), announcement_id: a.id, user_id: user.id, read_at: P.now() };
+    var st = ce_stamp(P, user.email); Object.keys(st).forEach(function (k) { row[k] = st[k]; });
+    P.store.insert('AnnouncementReads', row);
+  }
+  return ce_annList(P, user);
+}
+function ce_annUnread(P, user) {
+  var reads = {};
+  ce_live(P.store.all('AnnouncementReads')).forEach(function (r) { if (String(r.user_id) === String(user.id)) reads[r.announcement_id] = true; });
+  var today = ce_localToday(P);
+  return ce_live(P.store.all('Announcements')).filter(function (a) {
+    return !reads[a.id] && String(a.created_by).toLowerCase() !== String(user.email).toLowerCase() && !(a.expires_on && a.expires_on < today) && ce_annVisible(P, user, a);
+  }).length;
+}
+
+/* ====================================================================== */
 /* Router                                                                 */
 /* ====================================================================== */
 function ce_route(P, req) {
@@ -3227,6 +3518,12 @@ function ce_route(P, req) {
     case 'notes.add': return locked(function () { return ce_notesAdd(P, user, p); });
     case 'enquiry.convert': return locked(function () { return ce_enquiryConvert(P, user, p); });
     case 'counts.mine': return ce_myCounts(P, user);
+    case 'msg.preview': return ce_msgPreview(P, user, p);
+    case 'msg.send': return locked(function () { return ce_msgSend(P, user, p); });
+    case 'msg.mark': return locked(function () { return ce_msgMark(P, user, p); });
+    case 'msg.log': return ce_msgLog(P, user, p);
+    case 'ann.list': return ce_annList(P, user);
+    case 'ann.read': return locked(function () { return ce_annRead(P, user, p); });
     case 'assess.batch': return ce_assessBatch(P, user, p);
     case 'assess.marks': return locked(function () { return ce_assessMarks(P, user, p); });
     case 'cert.batch': return ce_certBatch(P, user, p);

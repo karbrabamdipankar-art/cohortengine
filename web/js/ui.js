@@ -1,5 +1,5 @@
 // DOM + UI helpers: element builder, toasts, slide-over panel, confirm dialog, skeletons, formatting.
-import { icon } from './icons.js?v=0.8.0';
+import { icon } from './icons.js?v=0.9.0';
 
 /** h('div', {class:'x', onclick}, child, [children]) — text children are always escaped. */
 export function h(tag, attrs, ...kids) {

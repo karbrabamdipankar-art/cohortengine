@@ -1,7 +1,7 @@
 // Users: staff and view-only accounts, roles, centre/project access, activate/deactivate.
-import { h, avatar, pill, fmtDateTime, isTrue } from '../ui.js?v=0.8.0';
-import { mountList, activeToggle } from '../listPage.js?v=0.8.0';
-import { state, me, roleLabel, listOptions } from '../state.js?v=0.8.0';
+import { h, avatar, pill, fmtDateTime, isTrue } from '../ui.js?v=0.9.0';
+import { mountList, activeToggle } from '../listPage.js?v=0.9.0';
+import { state, me, roleLabel, listOptions } from '../state.js?v=0.9.0';
 
 export const MODULE = 'users';
 const isActive = (r) => isTrue(r.active);

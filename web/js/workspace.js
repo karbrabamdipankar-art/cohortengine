@@ -1,8 +1,8 @@
 // Shared pieces for enquiries, tasks and complaints: record panel with a notes timeline, Kanban board, user directory.
-import { h, clear, openPanel, toast, spinner, fmtDateTime, pill } from './ui.js?v=0.8.0';
-import { api } from './api.js?v=0.8.0';
-import { buildForm } from './form.js?v=0.8.0';
-import { me } from './state.js?v=0.8.0';
+import { h, clear, openPanel, toast, spinner, fmtDateTime, pill } from './ui.js?v=0.9.0';
+import { api } from './api.js?v=0.9.0';
+import { buildForm } from './form.js?v=0.9.0';
+import { me } from './state.js?v=0.9.0';
 
 /* ---------- user directory (names for assignee pickers) ---------- */
 let dirCache = null;
@@ -14,6 +14,10 @@ export function resetDirectory() { dirCache = null; }
 
 /* ---------- record panel ---------- */
 const KIND_LABEL = { note: 'Note', call: 'Call', whatsapp: 'WhatsApp', visit: 'Visit', comment: 'Comment' };
+const MSG_STATUS = { prepared: 'not opened yet', opened: 'opened in WhatsApp', sent: 'sent', failed: 'failed' };
+
+/** Notes + messages timeline for any record (students, enquiries, …). */
+export function timeline(box, opts) { notesArea(box, opts); }
 
 /**
  * opts: { title, subtitle, sections, values, editable, entity, id, width, saveLabel,
@@ -59,7 +63,11 @@ async function notesArea(box, opts) {
   function draw(items) {
     clear(list);
     if (!items.length) { list.append(h('div', { class: 'muted', style: { padding: '6px 0' } }, 'Nothing yet.')); return; }
-    for (const n of items) list.append(h('div', { class: 'tl-item' }, h('div', { class: 'tl-head' }, pill(KIND_LABEL[n.kind] || n.kind, n.kind === 'call' ? 'blue' : 'grey'),
+    for (const n of items) list.append(n.kind === 'message' ? h('div', { class: 'tl-item' }, h('div', { class: 'tl-head' },
+      pill(n.channel === 'email' ? 'Email' : 'WhatsApp message', 'green'), n.to_type === 'guardian' ? pill('to guardian', 'grey') : null,
+      h('span', { class: 'muted' }, `${fmtDateTime(n.created_at)} · ${n.created_by} · ${MSG_STATUS[n.status] || n.status}`)),
+      n.subject && n.channel === 'email' ? h('div', null, h('b', null, n.subject)) : null, h('div', { class: 'tl-text' }, n.text))
+      : h('div', { class: 'tl-item' }, h('div', { class: 'tl-head' }, pill(KIND_LABEL[n.kind] || n.kind, n.kind === 'call' ? 'blue' : 'grey'),
       h('span', { class: 'muted' }, `${fmtDateTime(n.created_at)} · ${n.created_by}`)), h('div', { class: 'tl-text' }, n.text)));
   }
   try { draw(await api.notesList(opts.entity, opts.id)); } catch (e) { clear(list).append(h('div', { class: 'muted' }, e.message)); }

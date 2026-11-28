@@ -1,9 +1,9 @@
 // Generic list page: header + search + chips + table card, records open in a slide-over form.
-import { h, clear, openPanel, closePanel, skeletonRows, emptyState, toast, confirmDialog, spinner } from './ui.js?v=0.8.0';
-import { icon } from './icons.js?v=0.8.0';
-import { api } from './api.js?v=0.8.0';
-import { can } from './state.js?v=0.8.0';
-import { buildForm } from './form.js?v=0.8.0';
+import { h, clear, openPanel, closePanel, skeletonRows, emptyState, toast, confirmDialog, spinner } from './ui.js?v=0.9.0';
+import { icon } from './icons.js?v=0.9.0';
+import { api } from './api.js?v=0.9.0';
+import { can } from './state.js?v=0.9.0';
+import { buildForm } from './form.js?v=0.9.0';
 
 /**
  * cfg: {
@@ -108,11 +108,13 @@ export function mountList(view, args, cfg) {
     const editable = !cfg.readOnly && can(cfg.module, isNew ? 'create' : 'edit') && !(cfg.lockRecord && cfg.lockRecord(record));
     const form = buildForm(cfg.sections(record, isNew), record, { readOnly: !editable });
     const head = cfg.heading ? cfg.heading(record, isNew) : { title: record.name || record.id };
+    const afterBox = h('div');
     const panel = openPanel({
-      title: head.title, subtitle: head.subtitle, body: form.el, width: cfg.panelWidth,
+      title: head.title, subtitle: head.subtitle, body: cfg.after && !isNew ? h('div', null, form.el, afterBox) : form.el, width: cfg.panelWidth,
       link: isNew ? null : location.href, onClose: () => { location.hash = cfg.base; }
     });
 
+    if (cfg.after && !isNew) cfg.after(record, afterBox);
     const saveBtn = h('button', { class: 'btn btn-blue', onclick: save }, isNew ? 'Create' : 'Save');
     const extra = cfg.actions && !isNew ? cfg.actions(record, { reload: afterChange, panel }) : [];
     panel.setFooter(editable || extra.length

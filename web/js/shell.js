@@ -1,15 +1,15 @@
 // App shell: sidebar (labels → icon rail → drawer), top bar, profile menu.
-import { h, clear, avatar } from './ui.js?v=0.8.0';
-import { icon } from './icons.js?v=0.8.0';
-import { state, can, me, roleLabel } from './state.js?v=0.8.0';
-import { DEMO, api } from './api.js?v=0.8.0';
+import { h, clear, avatar } from './ui.js?v=0.9.0';
+import { icon } from './icons.js?v=0.9.0';
+import { state, can, me, roleLabel } from './state.js?v=0.9.0';
+import { DEMO, api } from './api.js?v=0.9.0';
 
 /** Modules that have a real page in this build. Everything else shows "coming soon". */
 export const BUILT = {
   dashboard: '#/dashboard', students: '#/students', courses: '#/courses', batches: '#/batches', trainers: '#/trainers',
   attendance: '#/attendance', daily_reports: '#/attendance', inventory: '#/inventory', finance: '#/finance',
   projects: '#/projects', centres: '#/centres', users: '#/users', settings: '#/settings', audit: '#/audit',
-  enquiries: '#/enquiries', tasks: '#/tasks', complaints: '#/complaints', assessments: '#/assessments'
+  enquiries: '#/enquiries', tasks: '#/tasks', complaints: '#/complaints', assessments: '#/assessments', messaging: '#/messaging'
 };
 
 let els = {};
@@ -75,12 +75,12 @@ let badgeTimer = null;
 /** Red counters in the menu: my overdue + due-today tasks, open complaints, follow-ups due. */
 export function setBadges(c) {
   if (!c || !els.nav) return;
-  const map = { tasks: c.tasks_overdue + c.tasks_today, complaints: c.complaints_open, enquiries: c.followups_due };
+  const map = { tasks: c.tasks_overdue + c.tasks_today, complaints: c.complaints_open, enquiries: c.followups_due, messaging: c.inbox_unread || 0 };
   for (const [key, n] of Object.entries(map)) {
     const a = els.nav.querySelector(`.nav-item[data-key="${key}"]`);
     if (!a) continue;
     a.querySelector('.nav-badge')?.remove();
-    if (n > 0) a.append(h('span', { class: 'nav-badge', title: key === 'tasks' ? 'My tasks overdue or due today' : key === 'complaints' ? 'Open complaints' : 'Follow-ups due' }, n > 99 ? '99+' : n));
+    if (n > 0) a.append(h('span', { class: 'nav-badge', title: key === 'tasks' ? 'My tasks overdue or due today' : key === 'complaints' ? 'Open complaints' : key === 'messaging' ? 'Unread staff announcements' : 'Follow-ups due' }, n > 99 ? '99+' : n));
   }
 }
 let lastBadge = Date.now();

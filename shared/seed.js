@@ -71,6 +71,26 @@ var CE_SEED_SETTINGS = {
  * opts: { adminEmail, adminName, demoUsers: [{name,email,role,designation,centres:[codes]}] }
  * Returns a short summary of what was added.
  */
+var CE_SEED_TEMPLATES = [
+  ['Welcome to the batch', 'Welcome', 'Any', 'Welcome to {course}',
+    'Dear {first_name}, welcome to {course} ({batch_code}) at {venue}. Classes start on {start_date}, {start_time} to {end_time}. Please bring your ID proof and Employment Exchange registration slip on the first day.\n- {org_name}, {org_phone}'],
+  ['Class reminder', 'Reminder', 'Any', 'Class reminder: {next_class_date}',
+    'Dear {first_name}, reminder: your {course} class is on {next_class_date} at {start_time}, {venue}. Please be on time.\n- {org_name}'],
+  ['Absent today', 'Attendance', 'Any', 'We missed you today',
+    'Dear {first_name}, you were absent from {course} ({batch_code}) today. Regular attendance is needed to complete the course and get the certificate. Please call us if you need help: {org_phone}.\n- {org_name}'],
+  ['Documents pending', 'Documents', 'Any', 'Documents needed',
+    'Dear {first_name}, some of your documents are still pending for {course}. Please bring them to {venue} at the earliest.\n- {org_name}, {org_phone}'],
+  ['Assessment schedule', 'Assessment', 'Any', 'Your final assessment',
+    'Dear {first_name}, the final assessment for {course} ({batch_code}) will be held on {next_class_date} at {venue}. All the best!\n- {org_name}'],
+  ['Result', 'Result', 'Any', 'Your result',
+    'Dear {first_name}, your result for {course}: {result}, grade {grade} ({score}).\n- {org_name}'],
+  ['Certificate ready', 'Certificate', 'Any', 'Your certificate is ready',
+    'Dear {first_name}, congratulations! Your certificate {cert_no} for {course} is ready. Anyone can check it at {verify_url}\n- {org_name}'],
+  ['Enquiry follow-up', 'Enquiry', 'Any', 'About your enquiry',
+    'Dear {first_name}, thank you for your interest in training with {org_name}. We would like to tell you about our upcoming free courses. Please call us at {org_phone}.'],
+  ['Complaint update', 'Complaint', 'Any', 'Update on your complaint',
+    'Dear {first_name}, this is an update on the complaint you raised with {org_name}. Please contact us at {org_phone} for details.']
+];
 function ce_seed(P, opts) {
   opts = opts || {};
   var added = [];
@@ -81,6 +101,13 @@ function ce_seed(P, opts) {
   // Settings
   var have = ce_settingsMap(P);
   Object.keys(CE_SEED_SETTINGS).forEach(function (k) { if (!(k in have)) P.store.insert('Settings', { key: k, value: CE_SEED_SETTINGS[k] }); });
+
+  // Message templates: add any starter template whose name is missing.
+  var tnames = ce_live(P.store.all('MessageTemplates')).map(function (t) { return t.name; });
+  var trows = CE_SEED_TEMPLATES.filter(function (t) { return tnames.indexOf(t[0]) === -1; }).map(function (t) {
+    return withStamp({ id: P.store.nextId('TPL'), name: t[0], purpose: t[1], channel: t[2], subject: t[3], body: t[4], active: true });
+  });
+  if (trows.length) { P.store.insertMany('MessageTemplates', trows); added.push(trows.length + ' message templates'); }
 
   // Lists: add any list that does not exist yet.
   var lists = ce_live(P.store.all('Lists'));

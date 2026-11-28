@@ -205,8 +205,17 @@ function gp_lock(fn) {
   try { return fn(); } finally { GP_LOCK_DEPTH--; lock.releaseLock(); }
 }
 
+var GP_MAIL = {
+  send: function (o) {
+    var msg = { to: o.to, subject: o.subject, body: o.body, name: o.name || 'CohortEngine' };
+    if (o.replyTo) msg.replyTo = o.replyTo;
+    MailApp.sendEmail(msg);
+  },
+  quota: function () { return MailApp.getRemainingDailyQuota(); }
+};
+
 var GP = {
-  store: GP_STORE, crypto: GP_CRYPTO, drive: GP_DRIVE, sessions: GP_SESSIONS,
+  store: GP_STORE, crypto: GP_CRYPTO, drive: GP_DRIVE, sessions: GP_SESSIONS, mail: GP_MAIL,
   verifyLogin: gp_verifyLogin, lock: gp_lock,
   now: function () { return new Date().toISOString(); },
   uuid: function () { return Utilities.getUuid(); }

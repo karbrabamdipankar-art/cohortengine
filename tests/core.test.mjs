@@ -30,6 +30,7 @@ function memoryPlatform() {
     setClock: (iso) => { clock = Date.parse(iso); },
     sessions: { create: (d) => { const t = 't' + (++n); sessions[t] = d; return t; }, get: (t) => sessions[t] || null, remove: (t) => { delete sessions[t]; } },
     verifyLogin: (p) => ({ email: p.email, picture: '' }),
+    mail: { outbox: [], left: 100, send(o) { if (/fail/.test(o.to)) throw new Error('Invalid email'); this.outbox.push(o); this.left--; }, quota() { return this.left; } },
     lock: (fn) => fn()
   };
 }
@@ -424,6 +425,47 @@ ok(re.cert_no !== cert.cert_no && /00003$/.test(re.cert_no), 'reissue after revo
 ok(call(M, 'cert.list', {}).data.length === 3 && (call(V, 'cert.list', {}).data || []).length === 0, 'register scoped to visible batches');
 ok(call(A, 'entity.save', { entity: 'courses', record: { id: mini.id, certificate_issuer: 'External', certificate_body: 'NSDC' } }).ok
   && /NSDC/.test(call(M, 'cert.issue', { batch_id: bm.id, student_ids: [sx.id] }).error.message), 'externally certified course: no in-house certificate');
+
+// ---------- 2b: messages, templates, staff inbox ----------
+const tpls = call(A, 'entity.list', { entity: 'templates' }).data;
+ok(tpls.length === 9 && ce_seed(P, { adminEmail: 'boss@x.com' }).length === 0, '9 starter templates, seed idempotent');
+const welcome = tpls.find((t) => t.name === 'Welcome to the batch');
+const aud1 = { type: 'batch', batch_id: b1.data.id, who: 'students' };
+let pv1 = call(M, 'msg.preview', { channel: 'whatsapp', template_id: welcome.id, audience: aud1 }).data;
+ok(pv1.items.length >= 1 && pv1.items.every((i) => /^91\d{10}$/.test(i.address)) && pv1.items[0].body.includes(b1.data.code) && !pv1.items[0].body.includes('{course}'), 'WhatsApp preview fills placeholders, numbers get 91');
+ok(call(M, 'msg.preview', { channel: 'whatsapp', body: 'Hi {first_name}, fee {fee_due}', audience: aud1 }).data.items[0].missing.join() === 'fee_due', 'unknown values reported as missing');
+const pvG = call(M, 'msg.preview', { channel: 'whatsapp', body: 'Hello', audience: { ...aud1, who: 'guardians' } }).data;
+ok(pvG.skipped.length >= 1 && /No valid mobile/.test(pvG.skipped[0].reason), 'guardians without phone are skipped with a reason');
+ok(call(TB, 'msg.preview', { channel: 'whatsapp', body: 'x', audience: aud1 }).error.code === 'not_found', 'trainer of another centre cannot message this batch');
+const wa = call(TA, 'msg.send', { channel: 'whatsapp', body: 'Class at {start_time}', audience: aud1 }).data;
+ok(wa.items.length === pv1.items.length && wa.items.every((m) => m.status === 'prepared' && m.campaign_id === wa.campaign_id), 'trainer prepares WhatsApp messages for own batch');
+const mk1 = call(TA, 'msg.mark', { message_id: wa.items[0].id, status: 'opened' }).data;
+ok(mk1.status === 'opened' && mk1.opened_at, 'marked opened');
+ok(call(TA, 'msg.mark', { message_id: wa.items[0].id, status: 'sent' }).data.sent_at, 'marked sent');
+ok(call(M, 'msg.send', { channel: 'email', subject: 'Hi', body: 'x', audience: aud1 }).error.code === 'validation', 'nobody with email: send refused');
+const ms1 = rosterIds[0], ms2 = rosterIds[1];
+call(A, 'entity.save', { entity: 'students', record: { id: ms1, email: 'one@x.com' } });
+call(A, 'entity.save', { entity: 'students', record: { id: ms2, email: 'fail@x.com' } });
+const em = call(M, 'msg.send', { channel: 'email', subject: 'Welcome {first_name}', body: 'See you on {start_date}', audience: { type: 'students', ids: [ms1, ms2] } }).data;
+ok(P.mail.outbox.length === 1 && P.mail.outbox[0].to === 'one@x.com' && /^Welcome /.test(P.mail.outbox[0].subject) && !/\{/.test(P.mail.outbox[0].body), 'email sent with filled placeholders');
+ok(em.items.find((m) => m.to_address === 'fail@x.com').status === 'failed' && em.items.find((m) => m.to_address === 'one@x.com').status === 'sent', 'failed email recorded');
+P.mail.left = 0;
+ok(call(M, 'msg.send', { channel: 'email', subject: 'x', body: 'y', audience: { type: 'students', ids: [ms1] } }).error.code === 'quota', 'daily email quota enforced');
+P.mail.left = 100;
+ok(call(M, 'msg.log', {}).data.length === wa.items.length + 2 && call(TB, 'msg.log', {}).data.length === 0, 'log scoped: manager sees all here, other trainer none');
+const tl = call(M, 'notes.list', { entity: 'students', id: ms1 }).data;
+ok(tl.filter((n) => n.kind === 'message').length === 2 && tl.some((n) => n.channel === 'email'), 'messages on the student timeline');
+ok(call(C, 'msg.preview', { channel: 'email', body: 'x', subject: 'y', audience: { type: 'staff' } }).error.code === 'forbidden', 'counsellor cannot bulk-message staff');
+ok(call(A, 'msg.preview', { channel: 'email', body: 'x', subject: 'y', audience: { type: 'staff', role: 'trainer' } }).data.items.length === 2, 'admin emails all trainers');
+// Announcements
+ok(call(C, 'entity.save', { entity: 'announcements', record: { title: 'x', body: 'y' } }).error.code === 'forbidden', 'counsellor cannot post announcements');
+ok(call(M, 'entity.save', { entity: 'announcements', record: { title: 'x', body: 'y', audience: 'all' } }).error.code === 'forbidden', 'manager cannot post to everyone');
+const an1 = call(A, 'entity.save', { entity: 'announcements', record: { title: 'Holiday on Friday', body: 'Office closed.', audience: 'all', pinned: true } }).data;
+call(M, 'entity.save', { entity: 'announcements', record: { title: 'SHL staff meeting', body: 'At 4 pm.', audience: 'centre', audience_value: shl.id } });
+call(A, 'entity.save', { entity: 'announcements', record: { title: 'Old', body: 'Expired', audience: 'all', expires_on: '2026-01-01' } });
+ok(call(TA, 'ann.list').data.length === 2 && call(TB, 'ann.list').data.length === 1, 'audience by centre; expired hidden');
+ok(call(TA, 'counts.mine').data.inbox_unread === 2 && call(TA, 'ann.read', { id: an1.id }).data.find((a) => a.id === an1.id).read_at && call(TA, 'counts.mine').data.inbox_unread === 1, 'unread counter drops after reading');
+ok(call(TB, 'entity.list', { entity: 'announcements' }).data.every((a) => a.title !== 'SHL staff meeting'), 'generic list respects audience');
 
 // Regression: Phase 0 rules still hold
 ok(/own account/.test(call(A, 'entity.setActive', { entity: 'users', id: meta.me.id, active: false }).error.message), 'cannot deactivate self');

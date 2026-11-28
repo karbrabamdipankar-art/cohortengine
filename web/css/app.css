@@ -419,3 +419,10 @@ td.due-over, .due-over { color: #c21b16; font-weight: 600; }
 /* 2a: marks grid */
 .marks .input { height: 32px; }
 .input.invalid { border-color: #ff5752; background: #fff3f3; }
+
+/* 2b: messages */
+.seg { display: inline-flex; gap: 6px; }
+.chip.chip-light { background: #f1f4f6; color: var(--text); border-color: #e2e6ea; font-family: monospace; font-size: 12px; }
+.chip.chip-light:hover { background: #e5f4fd; }
+.ann.unread { border-left: 4px solid var(--primary, #2fc6f6); }
+.ann.unread b { color: var(--text); }

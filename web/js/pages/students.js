@@ -1,10 +1,11 @@
 // Students: registration with Employment Exchange details, encrypted ID/bank numbers, import from Excel/CSV.
-import { h, avatar, pill, fmtDate } from '../ui.js?v=0.8.0';
-import { icon } from '../icons.js?v=0.8.0';
-import { mountList } from '../listPage.js?v=0.8.0';
-import { api } from '../api.js?v=0.8.0';
-import { state, can, me, listOptions, centreCode, centreOptions, projectOptions, projectName } from '../state.js?v=0.8.0';
-import { openImport } from './studentImport.js?v=0.8.0';
+import { h, avatar, pill, fmtDate } from '../ui.js?v=0.9.0';
+import { icon } from '../icons.js?v=0.9.0';
+import { mountList } from '../listPage.js?v=0.9.0';
+import { api } from '../api.js?v=0.9.0';
+import { state, can, me, listOptions, centreCode, centreOptions, projectOptions, projectName } from '../state.js?v=0.9.0';
+import { openImport } from './studentImport.js?v=0.9.0';
+import { timeline } from '../workspace.js?v=0.9.0';
 
 export const MODULE = 'students';
 const STATUS_PILL = { Registered: 'grey', Enrolled: 'blue', 'In training': 'purple', Completed: 'green', 'Dropped out': 'red' };
@@ -29,6 +30,8 @@ export function mount(view, args) {
       { label: 'Centre', render: (r) => centreCode(r.centre_id) || h('span', { class: 'muted' }, '—') },
       { label: 'Status', render: (r) => pill(r.status || 'Registered', STATUS_PILL[r.status] || 'grey') }
     ],
+    after: (r, box) => timeline(box, { entity: 'students', id: r.id, noteKinds: ['call', 'whatsapp', 'visit', 'note'] }),
+    actions: (r) => can('messaging', 'create') ? [h('a', { class: 'btn btn-light', href: '#/messaging/compose/students/' + encodeURIComponent(r.id) }, 'Send message')] : [],
     searchText: (r) => [r.name, r.id, r.phone, r.ee_reg_no, r.email, r.guardian_name, r.district].join(' '),
     chips: [{ key: 'all', label: 'All' }].concat(statuses.map((s) => ({ key: s, label: s, test: (r) => (r.status || 'Registered') === s }))),
     filters: [

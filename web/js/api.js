@@ -21,7 +21,7 @@ export async function call(action, payload = {}) {
   let res;
   try {
     if (DEMO) {
-      mock = mock || (await import('./mock.js?v=0.8.0'));
+      mock = mock || (await import('./mock.js?v=0.9.0'));
       res = await mock.handle(JSON.parse(JSON.stringify(req)));
     } else {
       // text/plain body = "simple" request, so no CORS preflight against Apps Script.
@@ -126,5 +126,11 @@ export const api = {
   certFile: (certificate_id, html) => call('cert.file', { certificate_id, html }),
   certDownload: (certificate_id) => call('cert.download', { certificate_id }),
   certRevoke: (certificate_id, reason) => call('cert.revoke', { certificate_id, reason }),
-  certList: (payload = {}) => call('cert.list', payload)
+  certList: (payload = {}) => call('cert.list', payload),
+  msgPreview: (payload) => call('msg.preview', payload),
+  msgSend: (payload) => call('msg.send', payload),
+  msgMark: (message_id, status) => call('msg.mark', { message_id, status }),
+  msgLog: (payload = {}) => call('msg.log', payload),
+  annList: () => call('ann.list'),
+  annRead: (id) => call('ann.read', { id })
 };

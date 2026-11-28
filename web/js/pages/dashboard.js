@@ -1,9 +1,9 @@
 // Dashboard: KPIs, project targets per centre, getting-started checklist, build roadmap.
-import { h, clear, fmtNum, fmtMoney, fmtDate, pill, spinner } from '../ui.js?v=0.8.0';
-import { icon } from '../icons.js?v=0.8.0';
-import { api, DEMO } from '../api.js?v=0.8.0';
-import { state, can, me, setting } from '../state.js?v=0.8.0';
-import { parseTargets } from './projects.js?v=0.8.0';
+import { h, clear, fmtNum, fmtMoney, fmtDate, pill, spinner } from '../ui.js?v=0.9.0';
+import { icon } from '../icons.js?v=0.9.0';
+import { api, DEMO } from '../api.js?v=0.9.0';
+import { state, can, me, setting } from '../state.js?v=0.9.0';
+import { parseTargets } from './projects.js?v=0.9.0';
 
 export const MODULE = 'dashboard';
 
@@ -109,7 +109,7 @@ function todayCard(t) {
 }
 
 function myWork(c) {
-  if (!c || !(can('tasks') || can('complaints') || can('enquiries'))) return null;
+  if (!c || !(can('tasks') || can('complaints') || can('enquiries') || can('messaging'))) return null;
   const row = (n, label, href, bad) => h('a', { href, class: 'work-row' }, h('span', { class: 'work-n' + (bad && n ? ' bad' : '') }, n), h('span', null, label));
   return h('div', { class: 'card card-pad' },
     h('div', { class: 'card-title' }, icon('tasks', 16), 'My work'),
@@ -118,7 +118,8 @@ function myWork(c) {
       can('tasks') ? row(c.tasks_today, 'My tasks due today', '#/tasks/deadlines') : null,
       can('enquiries') ? row(c.followups_due, 'Enquiry follow-ups due', '#/enquiries/followups', true) : null,
       can('complaints') ? row(c.complaints_open, 'Open complaints', '#/complaints/list') : null,
-      can('complaints') ? row(c.complaints_overdue, 'Complaints past SLA', '#/complaints/list', true) : null));
+      can('complaints') ? row(c.complaints_overdue, 'Complaints past SLA', '#/complaints/list', true) : null,
+      can('messaging') ? row(c.inbox_unread || 0, 'Unread staff announcements', '#/messaging/inbox', true) : null));
 }
 
 function checklist(projects, users, centreRows) {
