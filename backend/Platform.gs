@@ -299,11 +299,21 @@ function backupNow() {
   while (files.hasNext()) { var f = files.next(); if (f.getDateCreated().getTime() < cutoff) f.setTrashed(true); }
 }
 
-/** Run once: schedules backupNow() every night around 2 am. */
+/** Run once: schedules backupNow() every night around 2 am and runAlerts() every hour. */
 function installTriggers() {
-  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'backupNow') ScriptApp.deleteTrigger(t); });
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (['backupNow', 'runAlerts'].indexOf(t.getHandlerFunction()) !== -1) ScriptApp.deleteTrigger(t);
+  });
   ScriptApp.newTrigger('backupNow').timeBased().everyDays(1).atHour(2).create();
-  Logger.log('Nightly backup scheduled.');
+  ScriptApp.newTrigger('runAlerts').timeBased().everyHours(1).create();
+  Logger.log('Nightly backup and hourly alerts scheduled.');
+}
+
+/** Checks the automatic alert rules (Settings → Automatic alerts). Runs hourly once installTriggers() has been run. */
+function runAlerts() {
+  var res = gp_lock(function () { return ce_alertsRun(GP, {}); });
+  Logger.log('Alerts checked at ' + res.local_time + ' IST: ' + res.fired.length + ' new.');
+  res.fired.forEach(function (f) { Logger.log(' - ' + f.summary); });
 }
 
 /** Prints the encryption key so you can store it offline. Run it yourself; never paste it anywhere public. */

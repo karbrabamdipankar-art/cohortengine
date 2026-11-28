@@ -1,11 +1,12 @@
 // Settings: organisation details, dropdown lists, roles & permissions.
-import { h, clear, toast, spinner, emptyState, isTrue, formDialog } from '../ui.js?v=0.9.0';
-import { icon } from '../icons.js?v=0.9.0';
-import { api } from '../api.js?v=0.9.0';
-import { state, can, me } from '../state.js?v=0.9.0';
-import { setTopTabs } from '../shell.js?v=0.9.0';
-import { buildForm } from '../form.js?v=0.9.0';
-import { OP_KEYS, OP_LETTERS } from '../rules.js?v=0.9.0';
+import { h, clear, toast, spinner, emptyState, isTrue, formDialog } from '../ui.js?v=0.10.0';
+import { icon } from '../icons.js?v=0.10.0';
+import { api } from '../api.js?v=0.10.0';
+import { state, can, me } from '../state.js?v=0.10.0';
+import { setTopTabs } from '../shell.js?v=0.10.0';
+import { alertsTab } from './settingsAlerts.js?v=0.10.0';
+import { buildForm } from '../form.js?v=0.10.0';
+import { OP_KEYS, OP_LETTERS } from '../rules.js?v=0.10.0';
 
 export const MODULE = 'settings';
 
@@ -20,18 +21,21 @@ export function mount(view, args) {
   const body = h('div');
   view.append(h('div', { class: 'page-head' }, h('h1', { class: 'page-title' }, 'Settings')), body);
   function route(a) {
-    const tab = ['org', 'lists', 'holidays', 'roles'].includes(a[0]) ? a[0] : 'org';
+    const isAdmin = me().role === 'super_admin';
+    const tab = ['org', 'lists', 'holidays', 'roles', isAdmin && 'alerts'].filter(Boolean).includes(a[0]) ? a[0] : 'org';
     setTopTabs([
       { label: 'Organisation', href: '#/settings/org', active: tab === 'org' },
       { label: 'Dropdown lists', href: '#/settings/lists', active: tab === 'lists' },
       { label: 'Holidays', href: '#/settings/holidays', active: tab === 'holidays' },
-      { label: 'Roles & permissions', href: '#/settings/roles', active: tab === 'roles' }
-    ]);
+      { label: 'Roles & permissions', href: '#/settings/roles', active: tab === 'roles' },
+      isAdmin && { label: 'Automatic alerts', href: '#/settings/alerts', active: tab === 'alerts' }
+    ].filter(Boolean));
     clear(body);
     if (tab === 'org') orgTab(body);
     if (tab === 'lists') listsTab(body, a[1]);
     if (tab === 'holidays') holidaysTab(body);
     if (tab === 'roles') rolesTab(body);
+    if (tab === 'alerts') alertsTab(body);
   }
   route(args);
   return { update: route };

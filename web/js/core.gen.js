@@ -18,7 +18,7 @@
  *   P.lock(fn) → fn()
  * Keep this file free of `?.` / `??` (older Apps Script parsers) and of platform globals.
  */
-var CE_VERSION = '0.9.0';
+var CE_VERSION = '0.10.0';
 
 /* ====================================================================== */
 /* Schema                                                                 */
@@ -89,6 +89,8 @@ var CE_SCHEMA = {
     'batch_id', 'centre_id', 'category', 'description', 'priority', 'is_anonymous', 'is_sensitive', 'status',
     'assigned_user_id', 'due_date', 'resolution', 'resolved_at', 'closed_at']),
   Notes: ce_withCommon(['id', 'entity', 'record_id', 'kind', 'text']),
+  AlertRules: ce_withCommon(['id', 'key', 'active', 'params', 'last_run_at']),
+  AlertLog: ce_withCommon(['id', 'rule_key', 'dedupe_key', 'target_type', 'target_id', 'summary', 'task_id', 'message_ids', 'emailed_to', 'fired_at']),
   MessageTemplates: ce_withCommon(['id', 'name', 'purpose', 'channel', 'subject', 'body', 'active']),
   Messages: ce_withCommon(['id', 'channel', 'template_id', 'to_type', 'to_id', 'to_name', 'to_address', 'subject', 'body', 'status', 'batch_id', 'campaign_id', 'sent_at', 'opened_at', 'error']),
   Announcements: ce_withCommon(['id', 'title', 'body', 'audience', 'audience_value', 'pinned', 'expires_on']),
@@ -3460,6 +3462,291 @@ function ce_annUnread(P, user) {
 }
 
 /* ====================================================================== */
+/* 2c: Automatic alerts (run hourly by a trigger, or on demand)           */
+/* Each alert becomes a Task for the responsible person (optionally also  */
+/* an email to them); absences can also prepare WhatsApp messages.        */
+/* ====================================================================== */
+var CE_ALERT_RULES = [
+  { key: 'absent_streak', name: 'Student absent several days in a row', params: { days: '2', whatsapp: 'yes', email: 'no' },
+    help: 'Task for the batch trainer to call the student. With WhatsApp on, a message to the student (and guardian) is prepared using the "Absent today" template.' },
+  { key: 'report_missing', name: 'Daily report not submitted', params: { time: '18:00', email: 'no' },
+    help: 'After this time (IST) on a training day, the trainer gets a task to submit the day’s report.' },
+  { key: 'low_attendance', name: 'Batch attendance low this week', params: { pct: '75', email: 'no' },
+    help: 'Average attendance over the last 7 days (at least 3 training days) below this % — task for the Centre Manager, once a week.' },
+  { key: 'followup_due', name: 'Enquiry follow-ups due', params: { time: '09:00', email: 'no' },
+    help: 'Each morning after this time, every counsellor with follow-ups due gets one task listing them.' },
+  { key: 'batch_ending', name: 'Batch ends soon: closing checklist', params: { days: '7', email: 'no' },
+    help: 'This many days before a batch ends, the Centre Manager gets a checklist task: final assessment, certificates, Final Report, bill.' }
+];
+var CE_ALERT_SYSTEM = 'alerts@system';
+
+function ce_alertConfig(P) {
+  var rows = ce_live(P.store.all('AlertRules'));
+  return CE_ALERT_RULES.map(function (r) {
+    var row = rows.filter(function (x) { return x.key === r.key; })[0];
+    var params = {};
+    var saved = row ? ce_json(row.params, {}) : {};
+    Object.keys(r.params).forEach(function (k) { params[k] = saved[k] !== undefined && saved[k] !== '' ? String(saved[k]) : r.params[k]; });
+    return { key: r.key, name: r.name, help: r.help, active: row ? ce_true(row.active) : true, params: params, defaults: r.params, row: row || null };
+  });
+}
+
+function ce_alertsSave(P, user, p) {
+  if (user.role !== 'super_admin') throw ce_err('forbidden', 'Only a Super Admin can change automatic alerts.');
+  var cfg = ce_alertConfig(P);
+  (p.rules || []).forEach(function (r) {
+    var c = cfg.filter(function (x) { return x.key === r.key; })[0];
+    if (!c) throw ce_err('validation', 'Unknown alert ' + r.key + '.');
+    var params = {};
+    Object.keys(c.defaults).forEach(function (k) {
+      var v = String(r.params && r.params[k] !== undefined ? r.params[k] : c.params[k]).trim();
+      if (k === 'time' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(v)) throw ce_err('validation', c.name + ': time must look like 18:00.');
+      if ((k === 'days' || k === 'pct') && !(Number(v) >= 1 && Number(v) <= (k === 'pct' ? 100 : 60))) throw ce_err('validation', c.name + ': enter a sensible number.');
+      if ((k === 'email' || k === 'whatsapp') && ['yes', 'no'].indexOf(v) === -1) throw ce_err('validation', c.name + ': choose yes or no.');
+      params[k] = v;
+    });
+    var data = { active: r.active === true || r.active === 'true', params: JSON.stringify(params), updated_at: P.now(), updated_by: user.email };
+    if (c.row) P.store.update('AlertRules', c.row, data);
+    else {
+      var row = { id: P.store.nextId('ALR'), key: c.key, last_run_at: '' };
+      Object.keys(data).forEach(function (k) { row[k] = data[k]; });
+      var st = ce_stamp(P, user.email); Object.keys(st).forEach(function (k) { if (row[k] === undefined) row[k] = st[k]; });
+      P.store.insert('AlertRules', row);
+    }
+  });
+  ce_audit(P, user.email, 'update', 'alerts', '', 'Automatic alert settings');
+  return ce_alertsInfo(P, user);
+}
+
+function ce_alertsInfo(P, user) {
+  if (user.role !== 'super_admin') throw ce_err('forbidden', 'Only a Super Admin can see automatic alert settings.');
+  var s = ce_settingsMap(P);
+  return {
+    rules: ce_alertConfig(P).map(function (r) { return { key: r.key, name: r.name, help: r.help, active: r.active, params: r.params }; }),
+    last_run: s.alerts_last_run || '', last_result: s.alerts_last_result || '',
+    log: ce_live(P.store.all('AlertLog')).sort(function (a, c) { return String(c.fired_at).localeCompare(String(a.fired_at)); }).slice(0, 200).map(ce_clean)
+  };
+}
+
+function ce_setSystemSetting(P, key, value) {
+  var row = P.store.all('Settings').filter(function (r) { return r.key === key; })[0];
+  if (row) P.store.update('Settings', row, { value: String(value) });
+  else P.store.insert('Settings', { key: key, value: String(value) });
+}
+
+/* ---------- who is responsible ---------- */
+function ce_activeUser(P, id) {
+  var u = id ? ce_find(P, 'Users', id) : null;
+  return u && ce_true(u.active) ? u : null;
+}
+function ce_trainerUser(P, trainerId) {
+  var t = trainerId ? ce_find(P, 'Trainers', trainerId) : null;
+  return t ? ce_activeUser(P, t.user_id) : null;
+}
+function ce_centreManager(P, centreId) {
+  var users = ce_live(P.store.all('Users')).filter(function (u) { return ce_true(u.active); });
+  var m = users.filter(function (u) { return u.role === 'centre_manager' && ce_ids(u.centre_ids).indexOf(String(centreId)) !== -1; })[0]
+    || users.filter(function (u) { return u.role === 'centre_manager' && !ce_ids(u.centre_ids).length; })[0];
+  return m || users.filter(function (u) { return u.role === 'super_admin'; })[0] || null;
+}
+
+/* ---------- actions ---------- */
+function ce_alertTask(P, t) {
+  var row = { id: P.store.nextId('TSK'), title: t.title.slice(0, 200), description: t.description || '', assignee_user_id: t.assignee.id, centre_id: t.centre_id || '',
+    due_date: t.due_date, priority: t.priority || 'Normal', status: 'To do', related_type: t.related_type || '', related_id: t.related_id || '',
+    checklist: t.checklist ? JSON.stringify(t.checklist) : '', completed_at: '' };
+  var st = ce_stamp(P, CE_ALERT_SYSTEM); Object.keys(st).forEach(function (k) { row[k] = st[k]; });
+  P.store.insert('Tasks', row);
+  return row;
+}
+function ce_alertEmail(P, rule, user, title, text) {
+  if (rule.params.email !== 'yes' || !P.mail || !user || !user.email) return '';
+  try {
+    if (P.mail.quota() < 5) return '';
+    var s = ce_settingsMap(P);
+    P.mail.send({ to: user.email, subject: '[CohortEngine] ' + title, body: text + '\n\nOpen your tasks: ' + (s.public_site_url || '') + 'index.html#/tasks\n\n(Automatic alert — change these in Settings → Automatic alerts.)', name: 'CohortEngine alerts' });
+    return user.email;
+  } catch (e) { return ''; }
+}
+function ce_alertLog(P, rule, key, target, summary, extra) {
+  var row = { id: P.store.nextId('ALG'), rule_key: rule.key, dedupe_key: key, target_type: target.type, target_id: target.id, summary: summary,
+    task_id: extra.task_id || '', message_ids: (extra.message_ids || []).join(','), emailed_to: extra.emailed_to || '', fired_at: P.now() };
+  var st = ce_stamp(P, CE_ALERT_SYSTEM); Object.keys(st).forEach(function (k) { row[k] = st[k]; });
+  P.store.insert('AlertLog', row);
+  return row;
+}
+/** Prepared WhatsApp messages (sent by hand from Messages → History). */
+function ce_alertWhatsApp(P, templateName, recipients) {
+  var tpl = ce_live(P.store.all('MessageTemplates')).filter(function (t) { return t.name === templateName && ce_true(t.active); })[0];
+  if (!tpl) return [];
+  var ids = [];
+  recipients.forEach(function (r) {
+    var addr = ce_waNumber(r.phone);
+    if (!addr) return;
+    var body = ce_msgRender(tpl.body, ce_msgVars(P, r)).text;
+    var row = { id: P.store.nextId('MSG'), channel: 'whatsapp', template_id: tpl.id, to_type: r.to_type, to_id: r.to_id, to_name: r.name, to_address: addr,
+      subject: tpl.subject || '', body: body, status: 'prepared', batch_id: r.batch ? r.batch.id : '', campaign_id: 'AUTO', sent_at: '', opened_at: '', error: '' };
+    var st = ce_stamp(P, CE_ALERT_SYSTEM); Object.keys(st).forEach(function (k) { row[k] = st[k]; });
+    P.store.insert('Messages', row);
+    ids.push(row.id);
+  });
+  return ids;
+}
+
+function ce_addDays(date, n) { return ce_utcToDate(ce_dateToUTC(date) + n * 86400000); }
+function ce_weekStart(date) { var d = new Date(ce_dateToUTC(date)); var dow = (d.getUTCDay() + 6) % 7; return ce_addDays(date, -dow); }
+
+/**
+ * Checks every active rule. opts: { dry: true } returns what would fire without saving anything.
+ * Safe to run any number of times: each condition fires once (AlertLog.dedupe_key).
+ */
+function ce_alertsRun(P, opts) {
+  opts = opts || {};
+  var localNow = new Date(Date.parse(P.now()) + CE_TZ_OFFSET_MIN * 60000).toISOString();
+  var today = localNow.slice(0, 10), hhmm = localNow.slice(11, 16);
+  var fired = [];
+  var done = {};
+  ce_live(P.store.all('AlertLog')).forEach(function (l) { done[l.dedupe_key] = true; });
+  var fire = function (rule, key, target, summary, act) {
+    if (done[key]) return;
+    done[key] = true;
+    if (opts.dry) { fired.push({ rule: rule.key, summary: summary }); return; }
+    var extra = act() || {};
+    ce_alertLog(P, rule, key, target, summary, extra);
+    fired.push({ rule: rule.key, summary: summary });
+  };
+  var rules = {};
+  ce_alertConfig(P).forEach(function (r) { if (r.active) rules[r.key] = r; });
+  var live = ce_live(P.store.all('Batches')).filter(function (b) { return ['Completed', 'Closed', 'Cancelled'].indexOf(b.status) === -1; });
+  var sessionsBy = {}, attBy = {};
+  ce_live(P.store.all('Sessions')).forEach(function (s) { (sessionsBy[s.batch_id] = sessionsBy[s.batch_id] || []).push(s); });
+  ce_live(P.store.all('Attendance')).forEach(function (a) { attBy[a.session_id + '|' + a.student_id] = a.status; });
+  var students = {};
+  ce_live(P.store.all('Students')).forEach(function (s) { students[s.id] = s; });
+  var enrolled = function (b) {
+    return ce_live(P.store.all('BatchStudents')).filter(function (x) { return String(x.batch_id) === String(b.id) && ['dropped', 'removed'].indexOf(x.status) === -1; });
+  };
+
+  // 1. Absent N held days in a row (one alert per streak).
+  if (rules.absent_streak) {
+    var r1 = rules.absent_streak, n = Number(r1.params.days) || 2;
+    live.forEach(function (b) {
+      var held = (sessionsBy[b.id] || []).filter(function (s) { return s.status === 'Held' && s.date <= today; })
+        .sort(function (a, c) { return String(c.date).localeCompare(String(a.date)); });
+      if (held.length < n) return;
+      enrolled(b).forEach(function (x) {
+        var streak = [];
+        for (var i = 0; i < held.length; i++) { if (attBy[held[i].id + '|' + x.student_id] === 'A') streak.push(held[i]); else break; }
+        if (streak.length < n) return;
+        var s = students[x.student_id] || { name: x.student_id };
+        var start = streak[streak.length - 1];
+        var who = ce_trainerUser(P, b.lead_trainer_id) || ce_centreManager(P, b.centre_id);
+        if (!who) return;
+        var summary = s.name + ' absent ' + streak.length + ' days in a row (' + b.code + ')';
+        fire(r1, 'absent|' + b.id + '|' + x.student_id + '|' + start.id, { type: 'student', id: x.student_id }, summary, function () {
+          var msgs = r1.params.whatsapp === 'yes' ? ce_alertWhatsApp(P, 'Absent today', [
+            { to_type: 'student', to_id: s.id, name: s.name, phone: s.phone, student: s, batch: b },
+            { to_type: 'guardian', to_id: s.id, name: s.guardian_name || ('Guardian of ' + s.name), phone: s.guardian_phone, student: s, batch: b }]) : [];
+          var text = 'Call ' + s.name + ' (' + (s.phone || 'no phone') + (s.guardian_phone ? ', guardian ' + s.guardian_phone : '') + '): absent since ' + ce_fmtDay(start.date) + ' in ' + b.code + '. Record the reason as a call note on the student.' +
+            (msgs.length ? ' ' + msgs.length + ' WhatsApp message(s) are ready to send in Messages → History.' : '');
+          var t = ce_alertTask(P, { title: summary, description: text, assignee: who, centre_id: b.centre_id, due_date: today, priority: 'High', related_type: 'Student', related_id: s.id });
+          return { task_id: t.id, message_ids: msgs, emailed_to: ce_alertEmail(P, r1, who, summary, text) };
+        });
+      });
+    });
+  }
+
+  // 2. Daily report not submitted by the set time.
+  if (rules.report_missing && hhmm >= rules.report_missing.params.time) {
+    var r2 = rules.report_missing;
+    var submitted = {};
+    ce_live(P.store.all('DailyReports')).forEach(function (d) { if (d.submitted_at) submitted[d.session_id] = true; });
+    live.forEach(function (b) {
+      (sessionsBy[b.id] || []).filter(function (s) { return s.date === today && s.status !== 'Cancelled' && !submitted[s.id]; }).forEach(function (s) {
+        var who = ce_trainerUser(P, s.trainer_id || b.lead_trainer_id) || ce_centreManager(P, b.centre_id);
+        if (!who) return;
+        var summary = 'Daily report missing: ' + b.code + ' day ' + s.day_no;
+        fire(r2, 'report|' + s.id, { type: 'session', id: s.id }, summary, function () {
+          var text = 'The daily report for ' + b.code + ', day ' + s.day_no + ' (' + ce_fmtDay(s.date) + ') is not submitted yet. Open Daily reports & photos to submit it with the class photos.';
+          var t = ce_alertTask(P, { title: summary, description: text, assignee: who, centre_id: b.centre_id, due_date: today, priority: 'High', related_type: 'Batch', related_id: b.id });
+          return { task_id: t.id, emailed_to: ce_alertEmail(P, r2, who, summary, text) };
+        });
+      });
+    });
+  }
+
+  // 3. Low attendance over the last 7 days (once per batch per week).
+  if (rules.low_attendance) {
+    var r3 = rules.low_attendance, min = Number(r3.params.pct) || 75, from = ce_addDays(today, -6);
+    live.forEach(function (b) {
+      var days = (sessionsBy[b.id] || []).filter(function (s) { return s.status === 'Held' && s.date >= from && s.date <= today; });
+      if (days.length < 3) return;
+      var ids = enrolled(b).map(function (x) { return x.student_id; });
+      var marks = 0, present = 0;
+      days.forEach(function (s) { ids.forEach(function (sid) { var m = attBy[s.id + '|' + sid]; if (m) { marks++; if (m === 'P' || m === 'L') present++; } }); });
+      if (!marks) return;
+      var pct = Math.round(present * 100 / marks);
+      if (pct >= min) return;
+      var who = ce_centreManager(P, b.centre_id);
+      if (!who) return;
+      var summary = b.code + ': attendance ' + pct + '% this week (target ' + min + '%)';
+      fire(r3, 'lowatt|' + b.id + '|' + ce_weekStart(today), { type: 'batch', id: b.id }, summary, function () {
+        var text = 'Average attendance in ' + b.code + ' over the last ' + days.length + ' training days is ' + pct + '%. Check the attendance register and follow up with absent students.';
+        var t = ce_alertTask(P, { title: summary, description: text, assignee: who, centre_id: b.centre_id, due_date: ce_addDays(today, 1), priority: 'High', related_type: 'Batch', related_id: b.id });
+        return { task_id: t.id, emailed_to: ce_alertEmail(P, r3, who, summary, text) };
+      });
+    });
+  }
+
+  // 4. Enquiry follow-ups due (one task per counsellor per day).
+  if (rules.followup_due && hhmm >= rules.followup_due.params.time) {
+    var r4 = rules.followup_due;
+    var finals = ce_enquiryStages(P).filter(function (s) { return s.final; }).map(function (s) { return s.value; });
+    var byUser = {};
+    ce_live(P.store.all('Enquiries')).forEach(function (e) {
+      if (finals.indexOf(e.stage) !== -1 || !e.next_followup_date || e.next_followup_date > today) return;
+      var u = ce_activeUser(P, e.counsellor_user_id) || ce_centreManager(P, e.centre_pref_id);
+      if (u) (byUser[u.id] = byUser[u.id] || { user: u, list: [] }).list.push(e);
+    });
+    Object.keys(byUser).forEach(function (uid) {
+      var g = byUser[uid];
+      var summary = g.list.length + ' enquiry follow-up(s) due today';
+      fire(r4, 'followup|' + uid + '|' + today, { type: 'user', id: uid }, summary + ' for ' + g.user.name, function () {
+        var text = 'Call these enquiries today (log each call on the enquiry and set the next follow-up date):\n' +
+          g.list.slice(0, 40).map(function (e) { return '- ' + e.name + ', ' + e.phone + (e.next_followup_date < today ? ' (overdue since ' + ce_fmtDay(e.next_followup_date) + ')' : ''); }).join('\n');
+        var t = ce_alertTask(P, { title: summary, description: text, assignee: g.user, due_date: today, priority: 'Normal', related_type: 'Enquiry',
+          checklist: g.list.slice(0, 40).map(function (e) { return { text: e.name + ' — ' + e.phone, done: false }; }) });
+        return { task_id: t.id, emailed_to: ce_alertEmail(P, r4, g.user, summary, text) };
+      });
+    });
+  }
+
+  // 5. Batch ending soon: closing checklist for the manager.
+  if (rules.batch_ending) {
+    var r5 = rules.batch_ending, ahead = Number(r5.params.days) || 7;
+    live.forEach(function (b) {
+      if (!b.end_date || b.end_date < today || b.end_date > ce_addDays(today, ahead)) return;
+      var who = ce_centreManager(P, b.centre_id);
+      if (!who) return;
+      var summary = b.code + ' ends on ' + ce_fmtDay(b.end_date) + ': closing checklist';
+      fire(r5, 'ending|' + b.id, { type: 'batch', id: b.id }, summary, function () {
+        var text = b.code + ' finishes on ' + ce_fmtDay(b.end_date) + '. Work through the checklist so the Final Report and bill can go out on time.';
+        var t = ce_alertTask(P, { title: summary, description: text, assignee: who, centre_id: b.centre_id, due_date: b.end_date, priority: 'High', related_type: 'Batch', related_id: b.id,
+          checklist: ['Final assessment held and marks entered', 'Kits issued and acknowledged', 'External test results recorded', 'Certificates issued', 'Feedback collected',
+            'Final Report notes written and report filed', 'Bill raised for the batch'].map(function (x) { return { text: x, done: false }; }) });
+        return { task_id: t.id, emailed_to: ce_alertEmail(P, r5, who, summary, text) };
+      });
+    });
+  }
+
+  if (!opts.dry) {
+    ce_setSystemSetting(P, 'alerts_last_run', P.now());
+    ce_setSystemSetting(P, 'alerts_last_result', fired.length + ' new alert(s)');
+  }
+  return { checked_at: P.now(), local_time: today + ' ' + hhmm, dry: !!opts.dry, fired: fired };
+}
+
+/* ====================================================================== */
 /* Router                                                                 */
 /* ====================================================================== */
 function ce_route(P, req) {
@@ -3519,6 +3806,11 @@ function ce_route(P, req) {
     case 'notes.add': return locked(function () { return ce_notesAdd(P, user, p); });
     case 'enquiry.convert': return locked(function () { return ce_enquiryConvert(P, user, p); });
     case 'counts.mine': return ce_myCounts(P, user);
+    case 'alerts.info': return ce_alertsInfo(P, user);
+    case 'alerts.save': return locked(function () { return ce_alertsSave(P, user, p); });
+    case 'alerts.run':
+      if (user.role !== 'super_admin') throw ce_err('forbidden', 'Only a Super Admin can run alerts by hand.');
+      return locked(function () { return ce_alertsRun(P, { dry: p.dry === true }); });
     case 'msg.preview': return ce_msgPreview(P, user, p);
     case 'msg.send': return locked(function () { return ce_msgSend(P, user, p); });
     case 'msg.mark': return locked(function () { return ce_msgMark(P, user, p); });

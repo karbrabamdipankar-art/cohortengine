@@ -467,6 +467,51 @@ ok(call(TA, 'ann.list').data.length === 2 && call(TB, 'ann.list').data.length ==
 ok(call(TA, 'counts.mine').data.inbox_unread === 2 && call(TA, 'ann.read', { id: an1.id }).data.find((a) => a.id === an1.id).read_at && call(TA, 'counts.mine').data.inbox_unread === 1, 'unread counter drops after reading');
 ok(call(TB, 'entity.list', { entity: 'announcements' }).data.every((a) => a.title !== 'SHL staff meeting'), 'generic list respects audience');
 
+// ---------- 2c: automatic alerts ----------
+ok(call(M, 'alerts.run', {}).error.code === 'forbidden' && call(M, 'alerts.info').error.code === 'forbidden', 'only Super Admin runs / sees alert settings');
+const ai = call(A, 'alerts.info').data;
+ok(ai.rules.length === 5 && ai.rules.every((r) => r.active) && ai.rules.find((r) => r.key === 'absent_streak').params.days === '2', 'five rules, on by default');
+P.setClock('2027-01-04T04:00:00Z'); // Monday 09:30 IST
+const al1 = call(A, 'entity.save', { entity: 'students', record: { name: 'Alert One', phone: '9811100001', guardian_name: 'Mother One', guardian_phone: '9811100009', centre_id: shl.id, project_id: prj.id } }).data;
+const al2 = call(A, 'entity.save', { entity: 'students', record: { name: 'Alert Two', phone: '9811100002', centre_id: shl.id, project_id: prj.id } }).data;
+const ba = call(A, 'entity.save', { entity: 'batches', record: { project_id: prj.id, course_id: crs.id, centre_id: shl.id, start_date: '2027-01-04', lead_trainer_id: trA.id, start_time: '10:00', end_time: '16:00', working_days: 'Mon,Tue,Wed,Thu,Fri,Sat' } }).data;
+call(A, 'batch.enroll', { batch_id: ba.id, student_ids: [al1.id, al2.id] });
+const ga = call(A, 'batch.generate', { batch_id: ba.id }).data.sessions;
+const dayMark = (i, iso, a1) => { P.setClock(iso); return call(TA, 'attendance.save', { session_id: ga[i].id, marks: { [al1.id]: a1, [al2.id]: 'P' } }); };
+ok(dayMark(0, '2027-01-04T06:00:00Z', 'A').ok, 'day 1 marked');
+const tasksBefore = P.tables.Tasks.length;
+const mine = (r) => r.fired.filter((f) => !/for Boss$/.test(f.summary)); // an older test enquiry assigned to the admin is also overdue
+let run = call(A, 'alerts.run', { dry: true }).data;
+ok(run.dry && mine(run).length === 0, 'nothing due on day 1 morning');
+dayMark(1, '2027-01-05T06:00:00Z', 'A');
+P.setClock('2027-01-05T13:40:00Z'); // 19:10 IST, no report for day 2
+const enqF = call(C, 'entity.save', { entity: 'enquiries', record: { name: 'Follow Me', phone: '9822200001', next_followup_date: '2027-01-05', centre_pref_id: shl.id } }).data;
+run = call(A, 'alerts.run', { dry: true }).data;
+ok(mine(run).map((f) => f.rule).sort().join() === 'absent_streak,followup_due,report_missing' && P.tables.Tasks.length === tasksBefore, 'dry run lists absent, report and follow-up alerts without creating anything');
+run = call(A, 'alerts.run', {}).data;
+ok(mine(run).length === 3, 'three alerts fired');
+const absTask = P.tables.Tasks.find((t) => t.created_by === 'alerts@system' && /Alert One absent 2 days/.test(t.title));
+ok(absTask && absTask.assignee_user_id === trA.user_id && absTask.priority === 'High' && absTask.related_id === al1.id, 'absence task goes to the batch trainer');
+const autoMsgs = P.tables.Messages.filter((m) => m.campaign_id === 'AUTO');
+ok(autoMsgs.length === 2 && autoMsgs.every((m) => m.status === 'prepared' && /Alert One|Mother One/.test(m.to_name)) && /absent/.test(autoMsgs[0].body), 'WhatsApp to student and guardian prepared');
+ok(P.tables.Tasks.some((t) => /Daily report missing: .* day 2/.test(t.title) && t.assignee_user_id === trA.user_id), 'report reminder to trainer');
+const fuTask = P.tables.Tasks.find((t) => /follow-up\(s\) due today/.test(t.title) && t.assignee_user_id !== meta.me.id);
+ok(fuTask && JSON.parse(fuTask.checklist).some((c) => /Follow Me/.test(c.text)), 'counsellor follow-up task with checklist');
+ok(call(TA, 'counts.mine').data.tasks_today >= 2, 'trainer badge counts the new tasks');
+ok(call(A, 'alerts.run', {}).data.fired.length === 0, 'running again fires nothing new');
+dayMark(2, '2027-01-06T06:00:00Z', 'A');
+P.setClock('2027-01-06T08:00:00Z'); // 13:30 IST: before report time
+run = call(A, 'alerts.run', {}).data;
+const r3 = run.fired.filter((f) => f.rule !== 'followup_due');
+ok(r3.length === 1 && r3[0].rule === 'low_attendance' && /50%/.test(r3[0].summary) && run.fired.some((f) => /for Couns/.test(f.summary)), 'same absence streak not repeated; low attendance (50%) fires; still-due follow-ups remind again next day');
+ok(P.tables.Tasks.some((t) => /attendance 50% this week/.test(t.title) && t.assignee_user_id === meta.me.id) === false, 'low attendance goes to the centre manager, not admin');
+call(A, 'alerts.save', { rules: [{ key: 'batch_ending', active: true, params: { days: '30' } }, { key: 'low_attendance', active: false }] });
+ok(/time must/.test(call(A, 'alerts.save', { rules: [{ key: 'report_missing', active: true, params: { time: '7pm' } }] }).error.message), 'bad time rejected');
+run = call(A, 'alerts.run', {}).data;
+const endTask = P.tables.Tasks.find((t) => /closing checklist/.test(t.title) && t.related_id === ba.id);
+ok(run.fired.some((f) => f.rule === 'batch_ending') && endTask && JSON.parse(endTask.checklist).length === 7, 'batch-ending checklist after widening the window to 30 days');
+ok(call(A, 'alerts.info').data.log.length === 8 && call(A, 'alerts.info').data.last_result === '1 new alert(s)', 'alert log and last run recorded');
+
 // Regression: Phase 0 rules still hold
 ok(/own account/.test(call(A, 'entity.setActive', { entity: 'users', id: meta.me.id, active: false }).error.message), 'cannot deactivate self');
 ok(call(V, 'entity.list', { entity: 'users' }).error.code === 'forbidden', 'viewer cannot list users');
