@@ -1,12 +1,12 @@
 // Project finance: overview & reconciliation, bills, payments, ledger, setup (sanction, budget, billing rule).
-import { h, clear, pill, fmtDate, toast, confirmDialog, formDialog, openPanel, spinner, emptyState } from '../ui.js?v=0.13.0';
-import { icon } from '../icons.js?v=0.13.0';
-import { api } from '../api.js?v=0.13.0';
-import { state, centreCode } from '../state.js?v=0.13.0';
-import { setTopTabs } from '../shell.js?v=0.13.0';
-import { buildForm } from '../form.js?v=0.13.0';
-import { renderBill, inr } from '../bill.js?v=0.13.0';
-import { logoDataUrl } from '../report.js?v=0.13.0';
+import { h, clear, pill, fmtDate, toast, confirmDialog, formDialog, openPanel, spinner, emptyState } from '../ui.js?v=0.14.0';
+import { icon } from '../icons.js?v=0.14.0';
+import { api } from '../api.js?v=0.14.0';
+import { state, centreCode } from '../state.js?v=0.14.0';
+import { setTopTabs } from '../shell.js?v=0.14.0';
+import { buildForm } from '../form.js?v=0.14.0';
+import { renderBill, inr } from '../bill.js?v=0.14.0';
+import { logoDataUrl } from '../report.js?v=0.14.0';
 
 export const MODULE = 'finance';
 const TABS = [['overview', 'Overview'], ['bills', 'Bills'], ['payments', 'Payments'], ['ledger', 'Ledger'], ['setup', 'Setup']];

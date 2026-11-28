@@ -64,7 +64,7 @@ var CE_SEED_SETTINGS = {
   signatory_name: '', signatory_designation: 'Authorized Signatory',
   attendance_min_pct: '80', photos_min_per_day: '2', session_hours: '6',
   bill_prefix: 'BEG-BILL', bank_details: '', public_enquiry_enabled: 'no',
-    certificate_prefix: 'BEG-CERT', grade_bands: 'A+:90, A:80, B:65, C:50, D:40', public_site_url: ''
+    certificate_prefix: 'BEG-CERT', receipt_prefix: 'BEG-RCPT', grade_bands: 'A+:90, A:80, B:65, C:50, D:40', public_site_url: ''
 };
 
 /**
@@ -90,6 +90,8 @@ var CE_SEED_TEMPLATES = [
     'Dear {first_name}, thank you for your interest in training with {org_name}. We would like to tell you about our upcoming free courses. Please call us at {org_phone}.'],
   ['Feedback request', 'Feedback', 'Any', 'Tell us about your training',
     'Dear {first_name}, thank you for attending {course} ({batch_code}). Please tell us what you thought — it takes 2 minutes: {feedback_link}\n- {org_name}'],
+  ['Fee reminder', 'Fees', 'Any', 'Fee due: {fee_due}',
+    'Dear {first_name}, a fee payment of {fee_due} for {course} ({batch_code}) is due by {fee_due_date}. Total balance: {fee_balance}. Please pay at the centre or call {org_phone}.\n- {org_name}'],
   ['Complaint update', 'Complaint', 'Any', 'Update on your complaint',
     'Dear {first_name}, this is an update on the complaint you raised with {org_name}. Please contact us at {org_phone} for details.']
 ];

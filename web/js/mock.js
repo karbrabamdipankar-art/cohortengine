@@ -1,6 +1,6 @@
 // DEMO MODE back end: runs the shared core (core.gen.js) against browser localStorage.
 // Used automatically when config.js has no API_URL. Nothing leaves the browser.
-import { ce_handle, ce_seed, CE_SCHEMA, CE_ROLES } from './core.gen.js?v=0.13.0';
+import { ce_handle, ce_seed, CE_SCHEMA, CE_ROLES } from './core.gen.js?v=0.14.0';
 
 const KEY = 'ce_demo_db_v2';
 

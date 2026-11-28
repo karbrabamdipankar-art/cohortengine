@@ -428,7 +428,7 @@ ok(call(A, 'entity.save', { entity: 'courses', record: { id: mini.id, certificat
 
 // ---------- 2b: messages, templates, staff inbox ----------
 const tpls = call(A, 'entity.list', { entity: 'templates' }).data;
-ok(tpls.length === 10 && ce_seed(P, { adminEmail: 'boss@x.com' }).length === 0, '10 starter templates, seed idempotent');
+ok(tpls.length === 11 && ce_seed(P, { adminEmail: 'boss@x.com' }).length === 0, '11 starter templates, seed idempotent');
 const welcome = tpls.find((t) => t.name === 'Welcome to the batch');
 const aud1 = { type: 'batch', batch_id: b1.data.id, who: 'students' };
 let pv1 = call(M, 'msg.preview', { channel: 'whatsapp', template_id: welcome.id, audience: aud1 }).data;
@@ -631,6 +631,51 @@ ok(al.length === 2 && al[0].schedule_name === 'Counselling at Shillong', 'appoin
 ok(call(M, 'entity.save', { entity: 'appointments', record: { id: al[0].id, status: 'Done', notes: 'Advised JRP' } }).data.status === 'Done', 'mark appointment done');
 call(M, 'entity.setActive', { entity: 'schedules', id: sch.id, active: false });
 ok(call(null, 'public.bookSlots', { code: sch.code }).error.code === 'not_found', 'switched-off booking page refuses');
+
+// ---------- 3a: fees ----------
+P.setClock('2027-06-05T05:00:00Z');
+const xpaidC = call(A, 'entity.save', { entity: 'courses', record: { code: 'TALLY', name: 'Tally & GST', duration_days: '10', hours_per_day: '3', is_paid: true, fee_amount: '6000', units: '[]', kit_items: '[]', external_assessments: '[]', external_courses: '[]' } }).data;
+ok(/instalment/.test(call(ACC, 'entity.save', { entity: 'feeplans', record: { course_id: xpaidC.id, name: 'Empty', instalments: '[]' } }).error.message), 'xplan needs instalments');
+const xplan = call(ACC, 'entity.save', { entity: 'feeplans', record: { course_id: xpaidC.id, name: 'Two parts', instalments: JSON.stringify([{ label: 'At joining', amount: '3,000', due_days: 0 }, { amount: 3000, due_days: 10 }]) } }).data;
+ok(xplan.total === 6000 && JSON.parse(xplan.instalments)[1].label === 'Instalment 2', 'xplan totals ₹6,000 in two instalments');
+const xf1 = call(A, 'entity.save', { entity: 'students', record: { name: 'Fee One', phone: '9844400001', centre_id: shl.id, project_id: prj.id } }).data;
+const xf2 = call(A, 'entity.save', { entity: 'students', record: { name: 'Fee Two', phone: '9844400002', centre_id: shl.id, project_id: prj.id } }).data;
+const xbf = call(A, 'entity.save', { entity: 'batches', record: { project_id: prj.id, course_id: xpaidC.id, centre_id: shl.id, start_date: '2027-06-01' } }).data;
+call(A, 'batch.enroll', { batch_id: xbf.id, student_ids: [xf1.id, xf2.id] });
+ok(call(M, 'fee.setup', { batch_id: xbf.id }).error.code === 'forbidden', 'centre manager cannot set up fees');
+let xfb2 = call(ACC, 'fee.setup', { batch_id: xbf.id }).data;
+ok(xfb2.accounts.length === 2 && xfb2.missing === 0 && call(ACC, 'fee.setup', { batch_id: xbf.id }).data.accounts.length === 2, 'accounts created once per student');
+let xfa = xfb2.accounts.find((a) => a.student_id === xf1.id);
+ok(xfa.gross === 6000 && xfa.schedule[1].due_date === '2027-06-11' && xfa.state === 'Overdue' && xfa.overdue === 3000 && xfa.next_due_amount === 3000, 'first instalment overdue');
+xfa = call(ACC, 'fee.discount', { id: xfa.id, amount: 1000, reason: 'Scholarship (BPL)' }).data;
+ok(xfa.discount_status === 'pending' && xfa.net === 6000, 'discount waits for approval');
+ok(call(ACC, 'fee.discountDecide', { id: xfa.id, approve: true }).error.code === 'forbidden', 'accounts cannot approve');
+xfa = call(M, 'fee.discountDecide', { id: xfa.id, approve: true }).data;
+ok(xfa.net === 5000 && xfa.overdue === 2500 && xfa.discount_approved_by === 'mgr@x.com', 'approved discount scales the instalments');
+ok(/more than the balance/.test(call(ACC, 'fee.pay', { id: xfa.id, amount: 6000, date: '2027-06-05', mode: 'Cash' }).error.message), 'cannot take more than the balance');
+ok(/reference/.test(call(ACC, 'fee.pay', { id: xfa.id, amount: 100, date: '2027-06-05', mode: 'UPI' }).error.message), 'UPI needs a reference');
+ok(/future/.test(call(ACC, 'fee.pay', { id: xfa.id, amount: 100, date: '2027-06-06', mode: 'Cash' }).error.message), 'no future-dated receipts');
+let xpay = call(ACC, 'fee.pay', { id: xfa.id, amount: 2500, date: '2027-06-05', mode: 'UPI', reference: 'UPI123' }).data;
+ok(xpay.receipt.receipt_no === 'BEG-RCPT/2027-28/0001' && xpay.receipt.fee.balance === 2500 && xpay.account.state === 'Part paid' && xpay.account.overdue === 0 && xpay.account.next_due_date === '2027-06-11', 'receipt 0001; nothing overdue now');
+const xpay2 = call(ACC, 'fee.pay', { id: xfa.id, amount: 1000, date: '2027-06-05', mode: 'Cash' }).data;
+ok(xpay2.receipt.receipt_no === 'BEG-RCPT/2027-28/0002' && xpay2.account.balance === 1500, 'second receipt');
+xfa = call(ACC, 'fee.refund', { id: xfa.id, amount: 500, reason: 'Paid twice by mistake' }).data;
+ok(xfa.pending_refund === 500 && xfa.balance === 1500, 'refund requested, not yet counted');
+ok(/at most what was paid/.test(call(ACC, 'fee.refund', { id: xfa.id, amount: 3500, reason: 'x' }).error.message), 'refund limited to what was paid');
+const xrq = xfa.receipts.find((r) => r.kind === 'refund');
+ok(call(ACC, 'fee.refundDecide', { receipt_id: xrq.id, approve: true }).error.code === 'forbidden', 'accounts cannot approve refunds');
+xfa = call(M, 'fee.refundDecide', { receipt_id: xrq.id, approve: true, reference: 'NEFT99' }).data;
+ok(xfa.balance === 2000 && xfa.receipts.find((r) => r.id === xrq.id).receipt_no === 'BEG-RCPT/2027-28/R0001', 'approved refund numbered separately');
+ok(call(ACC, 'fee.pay', { id: xfa.id, amount: 100, date: '2027-06-05', mode: 'Cash' }).data.receipt.receipt_no === 'BEG-RCPT/2027-28/0003', 'payment numbers have no gaps');
+const xr3 = call(ACC, 'fee.detail', { id: xfa.id }).data.receipts.find((r) => r.receipt_no.endsWith('/0003'));
+ok(call(M, 'fee.cancelReceipt', { receipt_id: xr3.id, reason: 'x' }).error.code === 'forbidden' && call(A, 'fee.cancelReceipt', { receipt_id: xr3.id, reason: 'Wrong student' }).data.balance === 2000, 'only Super Admin cancels a receipt');
+const xrf = call(ACC, 'fee.receiptFile', { receipt_id: xpay.receipt.id, html: '<html>' + 'x'.repeat(300) + '</html>' }).data;
+ok(P.drive.files[xrf.file_id].path === 'Centres/SHL/Fees/2027-28' && call(ACC, 'fee.receiptDownload', { receipt_id: xpay.receipt.id }).data.name === 'BEG-RCPT-2027-28-0001.pdf', 'receipt PDF filed by year');
+const xdues = call(ACC, 'fee.dues', { filter: 'overdue' }).data;
+ok(xdues.length === 1 && xdues[0].student_id === xf2.id && xdues[0].overdue === 3000, 'overdue list');
+const xcol = call(ACC, 'fee.collection', { from: '2027-06-01', to: '2027-06-30' }).data;
+ok(xcol.collected === 3500 && xcol.refunded === 500 && xcol.net === 3000 && xcol.by_mode.UPI === 2500 && xcol.by_mode.Cash === 1000, 'collection report by mode, cancelled receipt excluded');
+ok(call(M, 'msg.preview', { channel: 'whatsapp', body: 'Due {fee_due} by {fee_due_date}, balance {fee_balance}', audience: { type: 'students', ids: [xf2.id], batch_id: xbf.id } }).data.items[0].body === 'Due ₹3000 by 1 Jun 2027, balance ₹6000', 'fee placeholders in messages');
 
 // Regression: Phase 0 rules still hold
 ok(/own account/.test(call(A, 'entity.setActive', { entity: 'users', id: meta.me.id, active: false }).error.message), 'cannot deactivate self');

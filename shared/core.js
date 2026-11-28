@@ -17,7 +17,7 @@
  *   P.lock(fn) → fn()
  * Keep this file free of `?.` / `??` (older Apps Script parsers) and of platform globals.
  */
-var CE_VERSION = '0.13.0';
+var CE_VERSION = '0.14.0';
 
 /* ====================================================================== */
 /* Schema                                                                 */
@@ -88,6 +88,9 @@ var CE_SCHEMA = {
     'batch_id', 'centre_id', 'category', 'description', 'priority', 'is_anonymous', 'is_sensitive', 'status',
     'assigned_user_id', 'due_date', 'resolution', 'resolved_at', 'closed_at']),
   Notes: ce_withCommon(['id', 'entity', 'record_id', 'kind', 'text']),
+  FeePlans: ce_withCommon(['id', 'course_id', 'name', 'instalments', 'total', 'active']),
+  StudentFees: ce_withCommon(['id', 'student_id', 'batch_id', 'centre_id', 'plan_id', 'gross', 'discount', 'discount_reason', 'discount_status', 'discount_requested_by', 'discount_approved_by', 'schedule', 'status', 'notes']),
+  FeeReceipts: ce_withCommon(['id', 'fee_id', 'student_id', 'batch_id', 'centre_id', 'kind', 'receipt_no', 'date', 'amount', 'mode', 'reference', 'status', 'reason', 'requested_by', 'approved_by', 'file_id']),
   AppointmentSchedules: ce_withCommon(['id', 'name', 'user_id', 'centre_id', 'days', 'start_time', 'end_time', 'slot_minutes', 'days_ahead', 'location', 'note', 'code', 'active']),
   Appointments: ce_withCommon(['id', 'schedule_id', 'centre_id', 'user_id', 'date', 'start_time', 'end_time', 'name', 'phone', 'purpose', 'status', 'enquiry_id', 'student_id', 'notes']),
   Employers: ce_withCommon(['id', 'name', 'sector', 'contact_person', 'phone', 'email', 'address', 'district', 'website', 'notes', 'active']),
@@ -224,6 +227,7 @@ var CE_ENTITIES = {
     scope: [{ field: 'centre_pref_id', userField: 'centre_ids' }]
   },
   tasks: { tab: 'Tasks', module: 'tasks', prefix: 'TSK', required: ['title'] },
+  feeplans: { tab: 'FeePlans', module: 'fees', prefix: 'FPL', required: ['course_id', 'name'], hasActive: true },
   schedules: { tab: 'AppointmentSchedules', module: 'calendar', prefix: 'APS', required: ['name', 'user_id', 'centre_id'], hasActive: true, scope: [{ field: 'centre_id', userField: 'centre_ids' }] },
   appointments: { tab: 'Appointments', module: 'calendar', prefix: 'APT', required: ['schedule_id'], scope: [{ field: 'centre_id', userField: 'centre_ids' }] },
   employers: { tab: 'Employers', module: 'placements', prefix: 'EMP', required: ['name'], hasActive: true },
@@ -250,7 +254,7 @@ var CE_SENSITIVE_RE = /harass|behaviour|abuse|sexual|misconduct/i;
 
 var CE_EDITABLE_SETTINGS = ['org_name', 'org_tagline', 'org_address', 'org_phone', 'org_email', 'org_website',
   'org_pan', 'org_gstin', 'signatory_name', 'signatory_designation', 'attendance_min_pct', 'photos_min_per_day', 'session_hours',
-  'bill_prefix', 'bank_details', 'public_enquiry_enabled', 'certificate_prefix', 'grade_bands', 'public_site_url'];
+  'bill_prefix', 'bank_details', 'public_enquiry_enabled', 'certificate_prefix', 'grade_bands', 'public_site_url', 'receipt_prefix'];
 
 /* ====================================================================== */
 /* Helpers                                                                */
@@ -2555,7 +2559,7 @@ function ce_meta(P, user) {
     task_statuses: CE_TASK_STATUSES, priorities: CE_PRIORITIES, complaint_statuses: CE_COMPLAINT_STATUSES,
     enquiry_stages: ce_enquiryStages(P).filter(function (s) { return s.active; }),
     assessment_types: CE_ASSESS_TYPES,
-    appointment_statuses: CE_APPT_STATUSES, placement_types: CE_PLACEMENT_TYPES, placement_statuses: CE_PLACEMENT_STATUSES, drive_statuses: CE_DRIVE_STATUSES,
+    appointment_statuses: CE_APPT_STATUSES, fee_modes: CE_FEE_MODES, placement_types: CE_PLACEMENT_TYPES, placement_statuses: CE_PLACEMENT_STATUSES, drive_statuses: CE_DRIVE_STATUSES,
     counts: ce_myCounts(P, user)
   };
 }
@@ -3322,6 +3326,10 @@ function ce_msgVars(P, r, extra, siteUrl) {
     var fbl = ce_live(P.store.all('FeedbackLinks')).filter(function (l) { return String(l.batch_id) === String(b.id) && l.status === 'open'; })
       .sort(function (a, c) { return String(c.created_at).localeCompare(String(a.created_at)); })[0];
     if (fbl) v.feedback_link = ce_fbLinkUrl(P, fbl.code, siteUrl);
+    if (r.student) {
+      var fa = ce_live(P.store.all('StudentFees')).filter(function (f) { return String(f.batch_id) === String(b.id) && String(f.student_id) === String(r.student.id) && f.status !== 'cancelled'; })[0];
+      if (fa) { var fs = ce_feeStatus(P, fa, ce_localToday(P)); v.fee_balance = '₹' + fs.balance; v.fee_due = '₹' + (fs.overdue || fs.next_due_amount); v.fee_due_date = fs.next_due_date ? ce_fmtDay(fs.next_due_date) : ''; }
+    }
     if (r.student) {
       var cert = ce_live(P.store.all('Certificates')).filter(function (c) { return String(c.batch_id) === String(b.id) && String(c.student_id) === String(r.student.id) && c.status !== 'Revoked'; })[0];
       if (cert) { v.cert_no = cert.cert_no; v.grade = cert.grade; v.verify_url = ce_fbLinkUrl(P, '', siteUrl).replace('feedback.html?c=', 'verify.html?c=' + cert.verify_code); }
@@ -4560,6 +4568,330 @@ function ce_apptList(P, user, p) {
 }
 
 /* ====================================================================== */
+/* 3a: Student fees — plans, accounts, discounts, receipts, refunds, dues */
+/* Amounts are stored in rupees and added up in paise.                    */
+/* ====================================================================== */
+var CE_FEE_MODES = ['Cash', 'UPI', 'Card', 'Bank transfer', 'Cheque'];
+var CE_FEE_APPROVERS = ['super_admin', 'centre_manager'];
+
+function ce_feeInstalments(v) {
+  var list = ce_json(v, []);
+  return Array.isArray(list) ? list.map(function (x) { return { label: String(x.label || '').trim(), amount: ce_rupees(ce_paise(x.amount)), due_days: Number(x.due_days) || 0 }; }) : [];
+}
+
+CE_HOOKS.feeplans = {
+  validate: function (P, user, merged, current, isNew, data) {
+    var c = ce_find(P, 'Courses', merged.course_id);
+    if (!c) throw ce_err('validation', 'Choose the course.');
+    var inst = ce_feeInstalments(merged.instalments);
+    if (!inst.length) throw ce_err('validation', 'Add at least one instalment (or one line for the full fee).');
+    var total = 0;
+    inst.forEach(function (x, i) {
+      if (!x.label) x.label = inst.length === 1 ? 'Full fee' : 'Instalment ' + (i + 1);
+      if (!(ce_paise(x.amount) > 0)) throw ce_err('validation', 'Each instalment needs an amount.');
+      if (x.due_days < 0 || x.due_days > 730) throw ce_err('validation', 'Days after batch start must be 0 to 730.');
+      total += ce_paise(x.amount);
+    });
+    data.instalments = JSON.stringify(inst);
+    data.total = ce_rupees(total);
+    if (isNew && merged.active === undefined) data.active = true;
+  }
+};
+
+function ce_feeSums(P, fee) {
+  var paid = 0, refunded = 0, pendingRefund = 0;
+  ce_live(P.store.all('FeeReceipts')).forEach(function (r) {
+    if (String(r.fee_id) !== String(fee.id) || r.status === 'cancelled') return;
+    if (r.kind === 'payment') paid += ce_paise(r.amount);
+    else if (r.kind === 'refund' && r.status === 'approved') refunded += ce_paise(r.amount);
+    else if (r.kind === 'refund' && r.status === 'pending') pendingRefund += ce_paise(r.amount);
+  });
+  var gross = ce_paise(fee.gross), disc = fee.discount_status === 'approved' ? ce_paise(fee.discount) : 0;
+  var net = gross - disc, balance = net - paid + refunded;
+  return { gross: gross, discount: disc, net: net, paid: paid, refunded: refunded, pending_refund: pendingRefund, balance: balance };
+}
+
+/** Balance and what is due by a date (instalments due on/before it). */
+function ce_feeStatus(P, fee, today) {
+  var s = ce_feeSums(P, fee);
+  var sched = ce_json(fee.schedule, []);
+  var dueByToday = 0, nextDue = '', nextAmt = 0;
+  var cum = 0;
+  sched.forEach(function (x) { cum += ce_paise(x.amount); if (x.due_date <= today) dueByToday = cum; });
+  // Instalments are scaled down proportionally when there is a discount.
+  var scale = s.gross ? s.net / s.gross : 1;
+  dueByToday = Math.round(dueByToday * scale);
+  var paidNet = s.paid - s.refunded;
+  var overdue = Math.max(0, dueByToday - paidNet);
+  cum = 0;
+  for (var i = 0; i < sched.length; i++) {
+    cum += Math.round(ce_paise(sched[i].amount) * scale);
+    if (cum > paidNet) { nextDue = sched[i].due_date; nextAmt = cum - paidNet; break; }
+  }
+  return {
+    gross: ce_rupees(s.gross), discount: ce_rupees(s.discount), net: ce_rupees(s.net), paid: ce_rupees(s.paid), refunded: ce_rupees(s.refunded),
+    pending_refund: ce_rupees(s.pending_refund), balance: ce_rupees(s.balance), overdue: ce_rupees(overdue),
+    next_due_date: s.balance > 0 ? nextDue : '', next_due_amount: s.balance > 0 ? ce_rupees(Math.min(nextAmt, s.balance)) : 0,
+    state: fee.status === 'cancelled' ? 'Cancelled' : s.balance <= 0 ? 'Paid' : overdue > 0 ? 'Overdue' : paidNet > 0 ? 'Part paid' : 'Due'
+  };
+}
+
+function ce_feeFor(P, user, id, op) {
+  ce_require(P, user, 'fees', op || 'view');
+  var f = ce_find(P, 'StudentFees', id);
+  if (!f) throw ce_err('not_found', 'Fee account not found.');
+  var b = ce_find(P, 'Batches', f.batch_id);
+  if (!b || !ce_inScope(P, user, CE_ENTITIES.batches, b)) throw ce_err('not_found', 'Fee account not found.');
+  return f;
+}
+
+/** Creates fee accounts for enrolled students of a paid course's batch (idempotent). p: { batch_id, plan_id } */
+function ce_feeSetup(P, user, p) {
+  ce_requireAny(P, user, 'fees', ['create', 'edit']);
+  var b = ce_batchFor(P, user, p.batch_id, 'view');
+  var course = ce_find(P, 'Courses', b.course_id) || {};
+  var plans = ce_live(P.store.all('FeePlans')).filter(function (x) { return String(x.course_id) === String(course.id) && ce_true(x.active); });
+  var plan = p.plan_id ? plans.filter(function (x) { return x.id === p.plan_id; })[0] : plans[0];
+  var inst;
+  if (plan) inst = ce_feeInstalments(plan.instalments);
+  else if (ce_true(course.is_paid) && ce_paise(course.fee_amount) > 0) inst = [{ label: 'Full fee', amount: ce_rupees(ce_paise(course.fee_amount)), due_days: 0 }];
+  else throw ce_err('validation', 'This course has no fee. Mark the course as paid with a fee, or add a fee plan.');
+  var start = b.start_date || ce_localToday(P);
+  var schedule = inst.map(function (x) { return { label: x.label, amount: x.amount, due_date: ce_addDays(start, x.due_days) }; });
+  var gross = schedule.reduce(function (a, x) { return a + ce_paise(x.amount); }, 0);
+  var have = {};
+  ce_live(P.store.all('StudentFees')).forEach(function (f) { if (String(f.batch_id) === String(b.id)) have[f.student_id] = true; });
+  var made = 0;
+  ce_live(P.store.all('BatchStudents')).filter(function (x) { return String(x.batch_id) === String(b.id) && ['removed', 'dropped'].indexOf(x.status) === -1; }).forEach(function (x) {
+    if (have[x.student_id]) return;
+    var row = { id: P.store.nextId('FEE'), student_id: x.student_id, batch_id: b.id, centre_id: b.centre_id, plan_id: plan ? plan.id : '', gross: ce_rupees(gross),
+      discount: 0, discount_reason: '', discount_status: '', discount_requested_by: '', discount_approved_by: '', schedule: JSON.stringify(schedule), status: 'open', notes: '' };
+    var st = ce_stamp(P, user.email); Object.keys(st).forEach(function (k) { row[k] = st[k]; });
+    P.store.insert('StudentFees', row);
+    made++;
+  });
+  if (made) ce_audit(P, user.email, 'create', 'fees', b.id, made + ' fee account(s) for ' + b.code);
+  return ce_feeBatch(P, user, { batch_id: b.id });
+}
+
+function ce_feeRow(P, f, today, names) {
+  var r = ce_clean(f);
+  r.schedule = ce_json(f.schedule, []);
+  r.student_name = names[f.student_id] ? names[f.student_id].name : f.student_id;
+  r.phone = names[f.student_id] ? names[f.student_id].phone : '';
+  var st = ce_feeStatus(P, f, today);
+  Object.keys(st).forEach(function (k) { r[k] = st[k]; });
+  return r;
+}
+
+function ce_feeBatch(P, user, p) {
+  ce_require(P, user, 'fees', 'view');
+  var b = ce_batchFor(P, user, p.batch_id, 'view');
+  var course = ce_find(P, 'Courses', b.course_id) || {};
+  var today = ce_localToday(P), names = {};
+  ce_live(P.store.all('Students')).forEach(function (s) { names[s.id] = s; });
+  var accounts = ce_live(P.store.all('StudentFees')).filter(function (f) { return String(f.batch_id) === String(b.id); }).map(function (f) { return ce_feeRow(P, f, today, names); })
+    .sort(function (a, c) { return a.student_name.localeCompare(c.student_name); });
+  var enrolled = ce_live(P.store.all('BatchStudents')).filter(function (x) { return String(x.batch_id) === String(b.id) && ['removed', 'dropped'].indexOf(x.status) === -1; }).length;
+  var tot = function (k) { return ce_rupees(accounts.reduce(function (a, x) { return a + (x.status === 'cancelled' ? 0 : ce_paise(x[k])); }, 0)); };
+  return {
+    batch: { id: b.id, code: b.code, start_date: b.start_date }, course: { name: course.name, is_paid: ce_true(course.is_paid), fee_amount: course.fee_amount },
+    plans: ce_live(P.store.all('FeePlans')).filter(function (x) { return String(x.course_id) === String(course.id) && ce_true(x.active); }).map(ce_clean),
+    accounts: accounts, missing: Math.max(0, enrolled - accounts.length),
+    totals: { net: tot('net'), paid: tot('paid'), refunded: tot('refunded'), balance: tot('balance'), overdue: tot('overdue') },
+    can_collect: ce_canAny(P, user, 'fees', ['create', 'edit']), can_approve: CE_FEE_APPROVERS.indexOf(user.role) !== -1
+  };
+}
+
+/** One account with its receipts. */
+function ce_feeDetail(P, user, p) {
+  var f = ce_feeFor(P, user, p.id);
+  var names = {};
+  ce_live(P.store.all('Students')).forEach(function (s) { names[s.id] = s; });
+  var r = ce_feeRow(P, f, ce_localToday(P), names);
+  r.receipts = ce_live(P.store.all('FeeReceipts')).filter(function (x) { return String(x.fee_id) === String(f.id); })
+    .sort(function (a, c) { return String(a.date + a.created_at).localeCompare(String(c.date + c.created_at)); }).map(ce_clean);
+  r.can_collect = ce_canAny(P, user, 'fees', ['create', 'edit']);
+  r.can_approve = CE_FEE_APPROVERS.indexOf(user.role) !== -1;
+  return r;
+}
+
+/** p: { id, amount, reason } — a discount / scholarship. Approvers' own requests are approved at once. */
+function ce_feeDiscount(P, user, p) {
+  ce_requireAny(P, user, 'fees', ['create', 'edit']);
+  var f = ce_feeFor(P, user, p.id);
+  var amt = ce_paise(p.amount);
+  if (amt < 0 || amt > ce_paise(f.gross)) throw ce_err('validation', 'Discount must be between 0 and the full fee.');
+  if (!String(p.reason || '').trim()) throw ce_err('validation', 'Give the reason (e.g. scholarship, BPL card).');
+  var self = CE_FEE_APPROVERS.indexOf(user.role) !== -1;
+  P.store.update('StudentFees', f, { discount: ce_rupees(amt), discount_reason: String(p.reason).trim().slice(0, 300), discount_status: amt ? (self ? 'approved' : 'pending') : '',
+    discount_requested_by: user.email, discount_approved_by: self && amt ? user.email : '', updated_at: P.now(), updated_by: user.email });
+  ce_audit(P, user.email, 'discount', 'fees', f.id, 'Discount ₹' + ce_rupees(amt) + (self ? ' approved' : ' requested') + ': ' + p.reason);
+  return ce_feeDetail(P, user, { id: f.id });
+}
+
+/** p: { id, approve } — approve or reject a pending discount (not your own request). */
+function ce_feeDiscountDecide(P, user, p) {
+  if (CE_FEE_APPROVERS.indexOf(user.role) === -1) throw ce_err('forbidden', 'Only a Centre Manager or Super Admin can approve discounts.');
+  var f = ce_feeFor(P, user, p.id);
+  if (f.discount_status !== 'pending') throw ce_err('validation', 'No discount is waiting for approval.');
+  if (String(f.discount_requested_by).toLowerCase() === String(user.email).toLowerCase() && user.role !== 'super_admin') throw ce_err('forbidden', 'Someone else must approve your own request.');
+  P.store.update('StudentFees', f, { discount_status: p.approve ? 'approved' : 'rejected', discount_approved_by: user.email, updated_at: P.now(), updated_by: user.email });
+  ce_audit(P, user.email, p.approve ? 'approve' : 'reject', 'fees', f.id, 'Discount ₹' + f.discount + (p.approve ? ' approved' : ' rejected'));
+  return ce_feeDetail(P, user, { id: f.id });
+}
+
+/** Payment receipts: PREFIX/FY/0001 with no gaps; refunds have their own series PREFIX/FY/R0001. */
+function ce_nextReceiptNo(P, date, refund) {
+  var prefix = String(ce_settingsMap(P).receipt_prefix || 'RCPT').trim();
+  var stem = prefix + '/' + ce_fy(date) + '/' + (refund ? 'R' : '');
+  var n = P.store.all('FeeReceipts').filter(function (r) { return String(r.receipt_no).indexOf(stem) === 0 && (refund || !/\/R\d+$/.test(String(r.receipt_no))); }).length + 1;
+  return stem + ce_pad(n, 4);
+}
+
+/** p: { id, amount, date, mode, reference } — records a payment and returns the receipt data. */
+function ce_feePay(P, user, p) {
+  ce_requireAny(P, user, 'fees', ['create', 'edit']);
+  var f = ce_feeFor(P, user, p.id);
+  if (f.status === 'cancelled') throw ce_err('validation', 'This fee account is cancelled.');
+  var amt = ce_paise(p.amount);
+  if (!(amt > 0)) throw ce_err('validation', 'Enter the amount received.');
+  var bal = ce_feeSums(P, f).balance;
+  if (amt > bal) throw ce_err('validation', 'That is more than the balance (₹' + ce_rupees(bal) + ').');
+  if (isNaN(ce_dateToUTC(p.date)) || p.date > ce_localToday(P)) throw ce_err('validation', 'Enter the date received (not in the future).');
+  if (CE_FEE_MODES.indexOf(p.mode) === -1) throw ce_err('validation', 'Choose how it was paid.');
+  if (p.mode !== 'Cash' && !String(p.reference || '').trim()) throw ce_err('validation', 'Enter the UPI / card / bank / cheque reference number.');
+  var row = { id: P.store.nextId('RCP'), fee_id: f.id, student_id: f.student_id, batch_id: f.batch_id, centre_id: f.centre_id, kind: 'payment', receipt_no: ce_nextReceiptNo(P, p.date),
+    date: p.date, amount: ce_rupees(amt), mode: p.mode, reference: String(p.reference || '').trim().slice(0, 80), status: 'valid', reason: '', requested_by: user.email, approved_by: '', file_id: '' };
+  var st = ce_stamp(P, user.email); Object.keys(st).forEach(function (k) { row[k] = st[k]; });
+  P.store.insert('FeeReceipts', row);
+  ce_audit(P, user.email, 'payment', 'fees', f.id, 'Receipt ' + row.receipt_no + ': ₹' + row.amount + ' by ' + row.mode);
+  return { receipt: ce_feeReceiptData(P, row), account: ce_feeDetail(P, user, { id: f.id }) };
+}
+
+/** Everything a printed receipt shows. */
+function ce_feeReceiptData(P, r) {
+  var f = ce_find(P, 'StudentFees', r.fee_id) || {};
+  var s = ce_find(P, 'Students', r.student_id) || {};
+  var b = ce_find(P, 'Batches', r.batch_id) || {};
+  var c = ce_find(P, 'Courses', b.course_id) || {};
+  var ce = ce_find(P, 'Centres', r.centre_id) || {};
+  var st = ce_settingsMap(P);
+  var sums = ce_feeSums(P, f);
+  return { id: r.id, receipt_no: r.receipt_no, date: r.date, amount: r.amount, mode: r.mode, reference: r.reference, status: r.status, kind: r.kind,
+    student: { id: s.id, name: s.name, phone: s.phone, guardian_name: s.guardian_name }, course: c.name || '', batch: b.code || '', centre: ce.name || '',
+    fee: { net: ce_rupees(sums.net), paid: ce_rupees(sums.paid - sums.refunded), balance: ce_rupees(sums.balance) }, received_by: r.requested_by,
+    org: { name: st.org_name, address: st.org_address, phone: st.org_phone, email: st.org_email, pan: st.org_pan, gstin: st.org_gstin, signatory_name: st.signatory_name, signatory_designation: st.signatory_designation } };
+}
+
+function ce_feeReceipt(P, user, p) {
+  ce_require(P, user, 'fees', 'view');
+  var r = ce_find(P, 'FeeReceipts', p.receipt_id);
+  if (!r) throw ce_err('not_found', 'Receipt not found.');
+  ce_feeFor(P, user, r.fee_id);
+  return ce_feeReceiptData(P, r);
+}
+
+/** p: { receipt_id, html } — keep the receipt PDF in Drive. */
+function ce_feeReceiptFile(P, user, p) {
+  ce_requireAny(P, user, 'fees', ['create', 'edit']);
+  var r = ce_find(P, 'FeeReceipts', p.receipt_id);
+  if (!r) throw ce_err('not_found', 'Receipt not found.');
+  ce_feeFor(P, user, r.fee_id);
+  var html = String(p.html || '');
+  if (html.length < 200 || html.length > 3000000) throw ce_err('validation', 'Receipt content missing or too large.');
+  var ce = ce_find(P, 'Centres', r.centre_id) || {};
+  var id = P.drive.saveHtmlAsPdf(['Centres', ce.code || 'NA', 'Fees', ce_fy(r.date)], String(r.receipt_no).replace(/\//g, '-') + '.pdf', html);
+  P.store.update('FeeReceipts', r, { file_id: id || '', updated_at: P.now(), updated_by: user.email });
+  return ce_clean(ce_find(P, 'FeeReceipts', r.id));
+}
+
+function ce_feeReceiptDownload(P, user, p) {
+  ce_require(P, user, 'fees', 'view');
+  var r = ce_find(P, 'FeeReceipts', p.receipt_id);
+  if (!r) throw ce_err('not_found', 'Receipt not found.');
+  ce_feeFor(P, user, r.fee_id);
+  if (!r.file_id) throw ce_err('not_found', 'No PDF stored for this receipt yet.');
+  return { name: String(r.receipt_no).replace(/\//g, '-') + '.pdf', mime: 'application/pdf', data: P.drive.readFile(r.file_id) };
+}
+
+/** p: { id, amount, reason } — refund request; an approver (not the requester) approves it. */
+function ce_feeRefund(P, user, p) {
+  ce_requireAny(P, user, 'fees', ['create', 'edit']);
+  var f = ce_feeFor(P, user, p.id);
+  var s = ce_feeSums(P, f);
+  var amt = ce_paise(p.amount);
+  if (!(amt > 0) || amt > s.paid - s.refunded - s.pending_refund) throw ce_err('validation', 'A refund can be at most what was paid (₹' + ce_rupees(s.paid - s.refunded - s.pending_refund) + ').');
+  if (!String(p.reason || '').trim()) throw ce_err('validation', 'Give the reason for the refund.');
+  var row = { id: P.store.nextId('RCP'), fee_id: f.id, student_id: f.student_id, batch_id: f.batch_id, centre_id: f.centre_id, kind: 'refund', receipt_no: '',
+    date: ce_localToday(P), amount: ce_rupees(amt), mode: p.mode && CE_FEE_MODES.indexOf(p.mode) !== -1 ? p.mode : 'Bank transfer', reference: String(p.reference || '').slice(0, 80),
+    status: 'pending', reason: String(p.reason).trim().slice(0, 300), requested_by: user.email, approved_by: '', file_id: '' };
+  var st = ce_stamp(P, user.email); Object.keys(st).forEach(function (k) { row[k] = st[k]; });
+  P.store.insert('FeeReceipts', row);
+  ce_audit(P, user.email, 'refund_request', 'fees', f.id, 'Refund ₹' + row.amount + ' requested: ' + row.reason);
+  return ce_feeDetail(P, user, { id: f.id });
+}
+
+/** p: { receipt_id, approve, reference, date } */
+function ce_feeRefundDecide(P, user, p) {
+  if (CE_FEE_APPROVERS.indexOf(user.role) === -1) throw ce_err('forbidden', 'Only a Centre Manager or Super Admin can approve refunds.');
+  var r = ce_find(P, 'FeeReceipts', p.receipt_id);
+  if (!r || r.kind !== 'refund' || r.status !== 'pending') throw ce_err('validation', 'No refund is waiting for approval.');
+  ce_feeFor(P, user, r.fee_id);
+  if (String(r.requested_by).toLowerCase() === String(user.email).toLowerCase() && user.role !== 'super_admin') throw ce_err('forbidden', 'Someone else must approve your own refund request.');
+  var ch = { status: p.approve ? 'approved' : 'rejected', approved_by: user.email, updated_at: P.now(), updated_by: user.email };
+  if (p.approve) { ch.date = p.date && !isNaN(ce_dateToUTC(p.date)) ? p.date : ce_localToday(P); if (p.reference) ch.reference = String(p.reference).slice(0, 80); ch.receipt_no = ce_nextReceiptNo(P, ch.date, true); }
+  P.store.update('FeeReceipts', r, ch);
+  ce_audit(P, user.email, p.approve ? 'approve' : 'reject', 'fees', r.fee_id, 'Refund ₹' + r.amount + (p.approve ? ' approved' : ' rejected'));
+  return ce_feeDetail(P, user, { id: r.fee_id });
+}
+
+/** p: { receipt_id, reason } — Super Admin only; for receipts entered by mistake. */
+function ce_feeCancelReceipt(P, user, p) {
+  if (user.role !== 'super_admin') throw ce_err('forbidden', 'Only a Super Admin can cancel a receipt.');
+  var r = ce_find(P, 'FeeReceipts', p.receipt_id);
+  if (!r || r.kind !== 'payment' || r.status === 'cancelled') throw ce_err('validation', 'Receipt not found or already cancelled.');
+  if (!String(p.reason || '').trim()) throw ce_err('validation', 'Give the reason.');
+  P.store.update('FeeReceipts', r, { status: 'cancelled', reason: String(p.reason).trim().slice(0, 300), updated_at: P.now(), updated_by: user.email });
+  ce_audit(P, user.email, 'cancel', 'fees', r.fee_id, 'Receipt ' + r.receipt_no + ' cancelled: ' + p.reason);
+  return ce_feeDetail(P, user, { id: r.fee_id });
+}
+
+/** Dues across visible batches. p: { filter: all|due|overdue|paid, centre_id } */
+function ce_feeDues(P, user, p) {
+  ce_require(P, user, 'fees', 'view');
+  var today = ce_localToday(P), names = {}, batches = {};
+  ce_live(P.store.all('Students')).forEach(function (s) { names[s.id] = s; });
+  ce_live(P.store.all('Batches')).forEach(function (b) { if (ce_inScope(P, user, CE_ENTITIES.batches, b)) batches[b.id] = b; });
+  return ce_live(P.store.all('StudentFees')).filter(function (f) { return batches[f.batch_id] && f.status !== 'cancelled' && (!p.centre_id || String(f.centre_id) === String(p.centre_id)); })
+    .map(function (f) { var r = ce_feeRow(P, f, today, names); r.batch_code = batches[f.batch_id].code; return r; })
+    .filter(function (r) { return !p.filter || p.filter === 'all' || (p.filter === 'overdue' ? r.state === 'Overdue' : p.filter === 'paid' ? r.state === 'Paid' : r.state !== 'Paid'); })
+    .sort(function (a, b) { return (b.overdue - a.overdue) || String(a.next_due_date || '9').localeCompare(String(b.next_due_date || '9')); });
+}
+
+/** Collections and refunds by date and mode. p: { from, to, centre_id } */
+function ce_feeCollection(P, user, p) {
+  ce_require(P, user, 'fees', 'view');
+  var from = p.from || ce_localToday(P), to = p.to || from;
+  var batches = {}, names = {};
+  ce_live(P.store.all('Batches')).forEach(function (b) { if (ce_inScope(P, user, CE_ENTITIES.batches, b)) batches[b.id] = b; });
+  ce_live(P.store.all('Students')).forEach(function (s) { names[s.id] = s.name; });
+  var rows = ce_live(P.store.all('FeeReceipts')).filter(function (r) {
+    return batches[r.batch_id] && r.date >= from && r.date <= to && (!p.centre_id || String(r.centre_id) === String(p.centre_id)) &&
+      ((r.kind === 'payment' && r.status === 'valid') || (r.kind === 'refund' && r.status === 'approved'));
+  }).map(function (r) { var c = ce_clean(r); c.student_name = names[r.student_id] || r.student_id; c.batch_code = batches[r.batch_id].code; return c; })
+    .sort(function (a, b) { return String(a.date + a.receipt_no).localeCompare(String(b.date + b.receipt_no)); });
+  var byMode = {}, total = 0, refunds = 0;
+  rows.forEach(function (r) {
+    var a = ce_paise(r.amount);
+    if (r.kind === 'refund') { refunds += a; return; }
+    total += a; byMode[r.mode] = (byMode[r.mode] || 0) + a;
+  });
+  Object.keys(byMode).forEach(function (k) { byMode[k] = ce_rupees(byMode[k]); });
+  return { from: from, to: to, rows: rows, by_mode: byMode, collected: ce_rupees(total), refunded: ce_rupees(refunds), net: ce_rupees(total - refunds) };
+}
+
+/* ====================================================================== */
 /* Router                                                                 */
 /* ====================================================================== */
 function ce_route(P, req) {
@@ -4623,6 +4955,20 @@ function ce_route(P, req) {
     case 'notes.add': return locked(function () { return ce_notesAdd(P, user, p); });
     case 'enquiry.convert': return locked(function () { return ce_enquiryConvert(P, user, p); });
     case 'counts.mine': return ce_myCounts(P, user);
+    case 'fee.setup': return locked(function () { return ce_feeSetup(P, user, p); });
+    case 'fee.batch': return ce_feeBatch(P, user, p);
+    case 'fee.detail': return ce_feeDetail(P, user, p);
+    case 'fee.discount': return locked(function () { return ce_feeDiscount(P, user, p); });
+    case 'fee.discountDecide': return locked(function () { return ce_feeDiscountDecide(P, user, p); });
+    case 'fee.pay': return locked(function () { return ce_feePay(P, user, p); });
+    case 'fee.receipt': return ce_feeReceipt(P, user, p);
+    case 'fee.receiptFile': return locked(function () { return ce_feeReceiptFile(P, user, p); });
+    case 'fee.receiptDownload': return ce_feeReceiptDownload(P, user, p);
+    case 'fee.refund': return locked(function () { return ce_feeRefund(P, user, p); });
+    case 'fee.refundDecide': return locked(function () { return ce_feeRefundDecide(P, user, p); });
+    case 'fee.cancelReceipt': return locked(function () { return ce_feeCancelReceipt(P, user, p); });
+    case 'fee.dues': return ce_feeDues(P, user, p);
+    case 'fee.collection': return ce_feeCollection(P, user, p);
     case 'cal.events': return ce_calEvents(P, user, p);
     case 'appt.list': return ce_apptList(P, user, p);
     case 'plc.detail': return ce_plcDetail(P, user, p);

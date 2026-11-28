@@ -21,7 +21,7 @@ export async function call(action, payload = {}) {
   let res;
   try {
     if (DEMO) {
-      mock = mock || (await import('./mock.js?v=0.13.0'));
+      mock = mock || (await import('./mock.js?v=0.14.0'));
       res = await mock.handle(JSON.parse(JSON.stringify(req)));
     } else {
       // text/plain body = "simple" request, so no CORS preflight against Apps Script.
@@ -146,5 +146,19 @@ export const api = {
   plcCandidates: (payload) => call('plc.candidates', payload),
   plcStats: (payload) => call('plc.stats', payload),
   calEvents: (payload) => call('cal.events', payload),
-  apptList: (payload = {}) => call('appt.list', payload)
+  apptList: (payload = {}) => call('appt.list', payload),
+  feeSetup: (batch_id, plan_id) => call('fee.setup', { batch_id, plan_id }),
+  feeBatch: (batch_id) => call('fee.batch', { batch_id }),
+  feeDetail: (id) => call('fee.detail', { id }),
+  feeDiscount: (payload) => call('fee.discount', payload),
+  feeDiscountDecide: (id, approve) => call('fee.discountDecide', { id, approve }),
+  feePay: (payload) => call('fee.pay', payload),
+  feeReceipt: (receipt_id) => call('fee.receipt', { receipt_id }),
+  feeReceiptFile: (receipt_id, html) => call('fee.receiptFile', { receipt_id, html }),
+  feeReceiptDownload: (receipt_id) => call('fee.receiptDownload', { receipt_id }),
+  feeRefund: (payload) => call('fee.refund', payload),
+  feeRefundDecide: (payload) => call('fee.refundDecide', payload),
+  feeCancelReceipt: (receipt_id, reason) => call('fee.cancelReceipt', { receipt_id, reason }),
+  feeDues: (payload = {}) => call('fee.dues', payload),
+  feeCollection: (payload) => call('fee.collection', payload)
 };
