@@ -1,11 +1,11 @@
 // CohortEngine — startup: sign-in → load meta → shell → router.
-import { api, hasToken, setToken } from './api.js?v=0.18.0';
-import { state } from './state.js?v=0.18.0';
-import { renderShell } from './shell.js?v=0.18.0';
-import { startRouter, stopRouter } from './router.js?v=0.18.0';
-import { showLogin } from './pages/login.js?v=0.18.0';
-import { closePanel } from './ui.js?v=0.18.0';
-import * as offline from './offline.js?v=0.18.0';
+import { api, hasToken, setToken } from './api.js?v=0.19.0';
+import { state } from './state.js?v=0.19.0';
+import { renderShell } from './shell.js?v=0.19.0';
+import { startRouter, stopRouter } from './router.js?v=0.19.0';
+import { showLogin } from './pages/login.js?v=0.19.0';
+import { closePanel } from './ui.js?v=0.19.0';
+import * as offline from './offline.js?v=0.19.0';
 
 // App files are kept on the device so the app opens without internet (not on localhost while developing, unless ?sw).
 if ('serviceWorker' in navigator && (location.hostname !== 'localhost' || new URLSearchParams(location.search).has('sw'))) {

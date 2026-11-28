@@ -806,6 +806,42 @@ ok(ph1.ok && ph2.ok && phs.length === 1 && phs[0].taken_at === '2027-08-05T06:00
 const ph3 = call(A, 'photo.upload', { session_id: ofS.id, data: 'QQ', thumb: '', client_ref: 'dev-1-xyz', taken_at: '2027-07-01T06:00:00.000Z' }).data;
 ok(P.tables.Photos.find((x) => x.client_ref === 'dev-1-xyz').taken_at === '2027-08-06T03:00:' + P.tables.Photos.find((x) => x.client_ref === 'dev-1-xyz').taken_at.slice(17), 'implausible device time falls back to the upload time');
 
+// ---------- Reports (5.21) ----------
+const rc = call(A, 'rpt.catalog', {}).data;
+ok(rc.reports.length === 15 && rc.can_export, 'Super Admin sees all 15 reports and may export');
+const rcV = call(V, 'rpt.catalog', {}).data, rcT = call(TA, 'rpt.catalog', {});
+ok(rcV.can_export === false && rcV.reports.some((r) => r.key === 'attendance') && !rcV.reports.some((r) => ['fees', 'costs', 'audit', 'trainers'].includes(r.key)), 'viewer sees only reports for modules it can view, no export');
+ok(rcT.ok === false, 'trainer has no Reports module');
+let rAllOk = true;
+for (const r of rc.reports.filter((r) => !r.link)) {
+  const res = call(A, 'rpt.run', { key: r.key, filters: r.key === 'attendance' ? { batch_id: bm.id } : {} });
+  const good = res.ok && res.data.title === r.title && res.data.tables.length && res.data.tables.every((t) => Array.isArray(t.rows) && t.columns.every((c) => c.k && c.l));
+  if (!good) { rAllOk = false; console.log('  report failed: ' + r.key, res.error || ''); }
+}
+ok(rAllOk, 'every report runs for the Super Admin');
+const rAtt = call(A, 'rpt.run', { key: 'attendance', filters: { batch_id: bm.id } }).data;
+const rAttZ = rAtt.tables[0].rows.find((r) => r.student_id === sx.id);
+ok(rAttZ && rAttZ.pct === 100 && rAtt.tables[0].columns.some((c) => c.t === 'mark') && rAtt.tables[0].total.name, 'attendance register grid with % and daily totals');
+ok(/batch/.test(call(A, 'rpt.run', { key: 'attendance', filters: {} }).error.message), 'register needs a batch');
+ok(/after the end/.test(call(A, 'rpt.run', { key: 'enrolment', filters: { from: '2027-02-01', to: '2027-01-01' } }).error.message), 'date range checked');
+const rCost = call(A, 'rpt.run', { key: 'costs', filters: { batch_id: bm.id } }).data;
+ok(rCost.tables[0].total.cost === 2000 && rCost.tables[0].total.per_placed === 2000, 'cost per batch report');
+const rPlc = call(A, 'rpt.run', { key: 'placements', filters: { batch_id: bm.id } }).data;
+ok(rPlc.tables[0].total.placed === 1 && rPlc.tables[1].rows.length >= 1 && rPlc.tables[1].rows[0].employer, 'placement report with placed students');
+const rEnr = call(A, 'rpt.run', { key: 'enrolment', options: { by: 'centre' }, filters: { project_id: prj.id } }).data;
+ok(rEnr.tables[0].rows.some((r) => /^SHL/.test(r.label) && r.target > 0) && rEnr.tables[0].total.enrolled > 0, 'enrolment against centre targets');
+const rEnrV = call(V, 'rpt.run', { key: 'enrolment', options: { by: 'centre' } }).data;
+ok(rEnrV.tables[0].rows.every((r) => /^TUR/.test(r.label)), 'viewer report limited to own centre');
+const rDem = call(A, 'rpt.run', { key: 'demographics', options: { dim: 'gender' } }).data;
+ok(rDem.tables[0].total.total === rDem.tables[0].rows.reduce((a, r) => a + r.total, 0), 'demographics totals add up');
+ok(call(V, 'rpt.run', { key: 'fees', filters: {} }).error.code === 'forbidden', 'viewer cannot run the fees report');
+ok(call(M, 'rpt.run', { key: 'complaints', filters: {} }).data.tables[2].rows.some((r) => r.ticket === q_pc.ticket_no), 'complaint register shows the portal complaint');
+ok(!JSON.stringify(call(A, 'rpt.run', { key: 'stipends', filters: {} }).data).includes('enc:'), 'no encrypted values in reports');
+ok(call(V, 'rpt.exported', { key: 'enrolment', format: 'xlsx' }).error.code === 'forbidden', 'viewer without download rights cannot export');
+ok(call(M, 'rpt.exported', { key: 'enrolment', format: 'pdf', filters_text: 'Centre: SHL' }).ok, 'manager export is allowed');
+const rAud = call(A, 'rpt.run', { key: 'audit', options: { user: 'mgr@' } }).data;
+ok(rAud.tables[0].rows[0].action === 'export' && /Enrolment vs target downloaded as PDF/.test(rAud.tables[0].rows[0].summary), 'exports are written to the audit log');
+
 // Regression: Phase 0 rules still hold
 ok(/own account/.test(call(A, 'entity.setActive', { entity: 'users', id: meta.me.id, active: false }).error.message), 'cannot deactivate self');
 ok(call(V, 'entity.list', { entity: 'users' }).error.code === 'forbidden', 'viewer cannot list users');

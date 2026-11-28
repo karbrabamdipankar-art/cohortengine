@@ -1,5 +1,5 @@
 // Fee receipt (A5-sized block on an A4 page): browser printing and the PDF filed in Drive.
-import { inr, rupeesInWords } from './bill.js?v=0.18.0';
+import { inr, rupeesInWords } from './bill.js?v=0.19.0';
 
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];

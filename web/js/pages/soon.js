@@ -1,8 +1,8 @@
 // Placeholder for modules that are planned but not built yet.
-import { h } from '../ui.js?v=0.18.0';
-import { icon } from '../icons.js?v=0.18.0';
-import { MODULE_INFO } from '../rules.js?v=0.18.0';
-import { state } from '../state.js?v=0.18.0';
+import { h } from '../ui.js?v=0.19.0';
+import { icon } from '../icons.js?v=0.19.0';
+import { MODULE_INFO } from '../rules.js?v=0.19.0';
+import { state } from '../state.js?v=0.19.0';
 
 export function mount(view, args) {
   const key = args[0];

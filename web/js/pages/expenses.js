@@ -1,11 +1,11 @@
 // Expenses: entries with bills and approval, trainer pay from sessions, batch costing (+ batch Costs tab).
-import { h, clear, pill, fmtDate, toast, formDialog, confirmDialog, spinner, emptyState, openPanel } from '../ui.js?v=0.18.0';
-import { icon } from '../icons.js?v=0.18.0';
-import { api, saveBase64 } from '../api.js?v=0.18.0';
-import { state, can, me, centreOptions, centreCode } from '../state.js?v=0.18.0';
-import { setTopTabs } from '../shell.js?v=0.18.0';
-import { buildForm } from '../form.js?v=0.18.0';
-import { inr } from '../bill.js?v=0.18.0';
+import { h, clear, pill, fmtDate, toast, formDialog, confirmDialog, spinner, emptyState, openPanel } from '../ui.js?v=0.19.0';
+import { icon } from '../icons.js?v=0.19.0';
+import { api, saveBase64 } from '../api.js?v=0.19.0';
+import { state, can, me, centreOptions, centreCode } from '../state.js?v=0.19.0';
+import { setTopTabs } from '../shell.js?v=0.19.0';
+import { buildForm } from '../form.js?v=0.19.0';
+import { inr } from '../bill.js?v=0.19.0';
 
 export const MODULE = 'expenses';
 const STATUS_PILL = { Submitted: 'orange', Approved: 'blue', Rejected: 'red', Paid: 'green' };

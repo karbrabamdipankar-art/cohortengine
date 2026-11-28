@@ -1,12 +1,12 @@
 // Settings: organisation details, dropdown lists, roles & permissions.
-import { h, clear, toast, spinner, emptyState, isTrue, formDialog } from '../ui.js?v=0.18.0';
-import { icon } from '../icons.js?v=0.18.0';
-import { api } from '../api.js?v=0.18.0';
-import { state, can, me } from '../state.js?v=0.18.0';
-import { setTopTabs } from '../shell.js?v=0.18.0';
-import { alertsTab } from './settingsAlerts.js?v=0.18.0';
-import { buildForm } from '../form.js?v=0.18.0';
-import { OP_KEYS, OP_LETTERS } from '../rules.js?v=0.18.0';
+import { h, clear, toast, spinner, emptyState, isTrue, formDialog } from '../ui.js?v=0.19.0';
+import { icon } from '../icons.js?v=0.19.0';
+import { api } from '../api.js?v=0.19.0';
+import { state, can, me } from '../state.js?v=0.19.0';
+import { setTopTabs } from '../shell.js?v=0.19.0';
+import { alertsTab } from './settingsAlerts.js?v=0.19.0';
+import { buildForm } from '../form.js?v=0.19.0';
+import { OP_KEYS, OP_LETTERS } from '../rules.js?v=0.19.0';
 
 export const MODULE = 'settings';
 

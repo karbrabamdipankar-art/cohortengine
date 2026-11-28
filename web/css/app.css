@@ -515,3 +515,11 @@ tr.hl td { background: #fff8e1; }
 .sync-badge.off { background: #fff1d6; color: #9f6a00; }
 .sync-badge.bad { background: #ffe3e2; color: #c21b16; }
 .offline-note { background: #fff1d6; color: #7a5200; border-radius: 10px; padding: 8px 12px; font-size: 13px; margin-bottom: 10px; }
+
+/* Reports */
+.rpt-item { display: block; padding: 10px 18px; border-top: 1px solid #f1f4f6; text-decoration: none; color: inherit; }
+.rpt-item:hover { background: #f4fcfe; }
+.rpt-bar { display: flex; flex-wrap: wrap; gap: 10px 12px; align-items: flex-end; margin-bottom: 14px; }
+.rpt-f { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-3); }
+.rpt-grid tbody tr { cursor: default; }
+.rpt-grid tr.rpt-total td { background: #f7f9fa; border-top: 2px solid var(--line); }

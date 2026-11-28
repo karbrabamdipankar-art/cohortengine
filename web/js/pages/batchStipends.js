@@ -1,8 +1,8 @@
 // Stipends for one batch and month: calculate from attendance → submit → approve → pay; bank sheet.
-import { h, clear, pill, fmtDate, toast, formDialog, spinner, emptyState } from '../ui.js?v=0.18.0';
-import { api } from '../api.js?v=0.18.0';
-import { state } from '../state.js?v=0.18.0';
-import { inr } from '../bill.js?v=0.18.0';
+import { h, clear, pill, fmtDate, toast, formDialog, spinner, emptyState } from '../ui.js?v=0.19.0';
+import { api } from '../api.js?v=0.19.0';
+import { state } from '../state.js?v=0.19.0';
+import { inr } from '../bill.js?v=0.19.0';
 
 export const RUN_PILL = { Draft: 'grey', Submitted: 'orange', Approved: 'blue', Paid: 'green' };
 const LINE_PILL = { Pending: 'grey', Approved: 'blue', Paid: 'green', Withheld: 'red', 'Not eligible': 'grey' };

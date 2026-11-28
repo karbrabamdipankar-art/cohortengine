@@ -1,7 +1,7 @@
 // API client. Talks to the Apps Script web app, or to the in-browser demo backend
 // when config.js has no API_URL.
 
-import * as offline from './offline.js?v=0.18.0';
+import * as offline from './offline.js?v=0.19.0';
 
 const cfg = window.COHORT_CONFIG || {};
 // ?demo in the address forces demo mode (browser-only data) — handy for training and testing.
@@ -22,7 +22,7 @@ export const hasToken = () => !!token;
 async function post(req) {
   if (window.__ceForceOffline) throw new Error('offline (test)'); // test hook: simulate no network
   if (DEMO) {
-    mock = mock || (await import('./mock.js?v=0.18.0'));
+    mock = mock || (await import('./mock.js?v=0.19.0'));
     return mock.handle(JSON.parse(JSON.stringify(req)));
   }
   // text/plain body = "simple" request, so no CORS preflight against Apps Script.
@@ -191,5 +191,8 @@ export const api = {
   expUpload: (payload) => call('exp.upload', payload),
   expFile: (id) => call('exp.file', { id }),
   expTrainerPay: (payload) => call('exp.trainerPay', payload),
-  expCosting: (payload) => call('exp.costing', payload)
+  expCosting: (payload) => call('exp.costing', payload),
+  rptCatalog: () => call('rpt.catalog'),
+  rptRun: (payload) => call('rpt.run', payload),
+  rptExported: (payload) => call('rpt.exported', payload)
 };

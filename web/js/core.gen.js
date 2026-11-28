@@ -18,7 +18,7 @@
  *   P.lock(fn) → fn()
  * Keep this file free of `?.` / `??` (older Apps Script parsers) and of platform globals.
  */
-var CE_VERSION = '0.18.0';
+var CE_VERSION = '0.19.0';
 
 /* ====================================================================== */
 /* Schema                                                                 */
@@ -5478,6 +5478,568 @@ function ce_portalRoute(P, req) {
 /* ====================================================================== */
 /* Router                                                                 */
 /* ====================================================================== */
+/* ====================================================================== */
+/* Reports (spec 5.21): one catalogue, shared filters (project, centre,   */
+/* course, batch, dates), tables for the screen, Excel and PDF.           */
+/* Reports only read. Everything is limited to the person's own batches.  */
+/* ====================================================================== */
+var CE_REPORTS = [
+  { key: 'completion', title: 'Batch completion report', group: 'Training', module: 'batches', link: true, desc: 'The full Final Report for the approving department: register, photos, assessments, certificates, placements, declaration.' },
+  { key: 'attendance', title: 'Monthly attendance register', group: 'Training', module: 'attendance', needs: 'batch', desc: 'Students × days grid for one batch, with daily totals and %.' },
+  { key: 'assessments', title: 'Assessment results', group: 'Training', module: 'assessments', desc: 'Pass % and average marks by assessment, batch, trainer and course.' },
+  { key: 'trainers', title: 'Trainer performance', group: 'Training', module: 'trainers', desc: 'Days and hours taught, check-ins, daily-report compliance, attendance, feedback and pass %.' },
+  { key: 'enrolment', title: 'Enrolment vs target', group: 'Admissions', module: 'students', options: { by: ['centre', 'course', 'month'] }, desc: 'Enrolled, dropped out and completed against project targets.' },
+  { key: 'demographics', title: 'Category, gender & district', group: 'Admissions', module: 'students', options: { dim: ['category', 'gender', 'district', 'qualification', 'disability'] }, desc: 'Trainee counts by gender for scheme compliance.' },
+  { key: 'dropouts', title: 'Drop-out analysis', group: 'Admissions', module: 'students', desc: 'How many left, why, and at which stage of the course.' },
+  { key: 'enquiries', title: 'Enquiry funnel', group: 'Admissions', module: 'enquiries', desc: 'Enquiries by stage; conversion by source and by counsellor.' },
+  { key: 'placements', title: 'Placement report', group: 'Outcomes', module: 'placements', desc: 'Placed %, salary, employer and retention at 3, 6 and 12 months.' },
+  { key: 'complaints', title: 'Complaint register', group: 'Outcomes', module: 'complaints', desc: 'Complaints by category and status, with time to resolve.' },
+  { key: 'fees', title: 'Fees collection & dues', group: 'Money', module: 'fees', desc: 'Collections by date, course and mode; dues per student.' },
+  { key: 'stipends', title: 'Stipend register', group: 'Money', module: 'stipends', desc: 'Stipends by month and batch, with each student line.' },
+  { key: 'inventory', title: 'Kit issue & stock', group: 'Money', module: 'inventory', desc: 'Kits issued per batch and stock in hand per centre.' },
+  { key: 'costs', title: 'Expense & cost per batch', group: 'Money', module: 'expenses', desc: 'Cost, income and cost per student, certified and placed trainee.' },
+  { key: 'audit', title: 'Audit log', group: 'Admin', module: 'audit', desc: 'Who changed what, and when.' }
+];
+
+function ce_rptCanExport(P, user) { return ce_can(P, user, 'reports', 'export') || (user.role === 'viewer' && ce_true(user.can_download_reports)); }
+function ce_rptCol(k, l, t) { return { k: k, l: l, t: t || 'text' }; }
+function ce_rptPct(a, b) { return b ? Math.round(a * 1000 / b) / 10 : null; }
+function ce_rptAvg(list) { return list.length ? Math.round(list.reduce(function (a, b) { return a + b; }, 0) * 10 / list.length) / 10 : null; }
+function ce_rptSort(rows, k) { return rows.sort(function (a, b) { return String(a[k]).localeCompare(String(b[k])); }); }
+
+function ce_rptCatalog(P, user) {
+  ce_require(P, user, 'reports', 'view');
+  return {
+    reports: CE_REPORTS.filter(function (r) { return ce_can(P, user, r.module, 'view'); }).map(function (r) { return JSON.parse(JSON.stringify(r)); }),
+    can_export: ce_rptCanExport(P, user)
+  };
+}
+
+/** Everything a report needs: the person's batches after the filters, lookups, and date tests. */
+function ce_rptCtx(P, user, f) {
+  var from = String(f.from || ''), to = String(f.to || '');
+  if ((from && isNaN(ce_dateToUTC(from))) || (to && isNaN(ce_dateToUTC(to)))) throw ce_err('validation', 'Enter dates as YYYY-MM-DD.');
+  if (from && to && from > to) throw ce_err('validation', 'The start date is after the end date.');
+  var maps = { centres: {}, courses: {}, students: {}, trainers: {}, projects: {}, users: {} };
+  [['centres', 'Centres'], ['courses', 'Courses'], ['students', 'Students'], ['trainers', 'Trainers'], ['projects', 'Projects'], ['users', 'Users']].forEach(function (t) {
+    ce_live(P.store.all(t[1])).forEach(function (r) { maps[t[0]][r.id] = r; });
+  });
+  var same = function (a, b) { return !b || String(a) === String(b); };
+  var batches = ce_live(P.store.all('Batches')).filter(function (b) {
+    return b.status !== 'Cancelled' && ce_inScope(P, user, CE_ENTITIES.batches, b) && same(b.id, f.batch_id) && same(b.centre_id, f.centre_id) &&
+      same(b.course_id, f.course_id) && same(b.project_id, f.project_id);
+  });
+  var inRange = function (d) { d = String(d || '').slice(0, 10); return (!from || d >= from) && (!to || d <= to); };
+  var overlaps = function (b) { var s = b.start_date || '', e = b.end_date || s; return (!to || !s || s <= to) && (!from || !e || e >= from); };
+  var byId = {}, period = {};
+  batches.forEach(function (b) { byId[b.id] = b; if (overlaps(b)) period[b.id] = b; });
+  return {
+    f: f, from: from, to: to, maps: maps, batches: batches, byId: byId, period: period, inRange: inRange, today: ce_localToday(P),
+    centre: function (id) { var c = maps.centres[id]; return c ? c.code + ' · ' + c.name : (id || '—'); },
+    course: function (id) { var c = maps.courses[id]; return c ? c.name : (id || '—'); },
+    student: function (id) { return (maps.students[id] || {}).name || id; },
+    trainer: function (id) { return (maps.trainers[id] || {}).name || (id ? id : 'No trainer'); },
+    batch: function (id) { return (byId[id] || ce_find(P, 'Batches', id) || {}).code || id; }
+  };
+}
+
+function ce_rptFilterText(x) {
+  var f = x.f, parts = [];
+  if (f.project_id) parts.push('Project: ' + ((x.maps.projects[f.project_id] || {}).code || f.project_id));
+  if (f.centre_id) parts.push('Centre: ' + x.centre(f.centre_id));
+  if (f.course_id) parts.push('Course: ' + x.course(f.course_id));
+  if (f.batch_id) parts.push('Batch: ' + x.batch(f.batch_id));
+  if (x.from || x.to) parts.push('Dates: ' + (x.from || 'start') + ' to ' + (x.to || 'today'));
+  return parts.length ? parts.join(' · ') : 'All centres, courses and batches you can see · all dates';
+}
+
+/* ---------- Monthly attendance register ---------- */
+function ce_rptAttendance(P, user, x) {
+  if (!x.f.batch_id) throw ce_err('validation', 'Choose a batch for the attendance register.');
+  var reg = ce_batchRegister(P, user, { batch_id: x.f.batch_id });
+  var b = ce_find(P, 'Batches', x.f.batch_id);
+  var left = {};
+  ce_live(P.store.all('BatchStudents')).forEach(function (e) { if (String(e.batch_id) === String(b.id) && e.status === 'dropped') left[e.student_id] = e.left_on || ''; });
+  var idx = [];
+  reg.sessions.forEach(function (s, i) { if (s.status !== 'Cancelled' && x.inRange(s.date)) idx.push(i); });
+  var cols = [ce_rptCol('n', '#', 'num'), ce_rptCol('name', 'Student'), ce_rptCol('student_id', 'ID'), ce_rptCol('gender', 'Gender'), ce_rptCol('category', 'Category')];
+  idx.forEach(function (i) { var s = reg.sessions[i]; cols.push(ce_rptCol('d' + i, 'D' + s.day_no + ' ' + s.date.slice(8, 10) + '/' + s.date.slice(5, 7), 'mark')); });
+  cols.push(ce_rptCol('present', 'Present', 'num'), ce_rptCol('days', 'Days', 'num'), ce_rptCol('pct', 'Attendance', 'pct'));
+  var rows = reg.students.map(function (st, n) {
+    var stu = x.maps.students[st.student_id] || {};
+    var r = { n: n + 1, name: st.name + (st.status === 'dropped' ? ' (dropped out)' : ''), student_id: st.student_id, gender: stu.gender || '', category: stu.category || '' };
+    var present = 0, days = 0;
+    idx.forEach(function (i) {
+      var s = reg.sessions[i], m = st.marks[i] || '';
+      var gone = st.status === 'dropped' && left[st.student_id] && s.date > left[st.student_id];
+      r['d' + i] = gone ? '–' : m;
+      if (s.status === 'Held' && !gone) { days++; if (m === 'P' || m === 'L') present++; }
+    });
+    r.present = present; r.days = days; r.pct = days ? Math.round(present * 100 / days) : null;
+    return r;
+  });
+  var total = { name: 'Present that day' };
+  idx.forEach(function (i) { total['d' + i] = reg.sessions[i].status === 'Held' ? reg.sessions[i].present : ''; });
+  var allP = rows.reduce(function (a, r) { return a + r.present; }, 0), allD = rows.reduce(function (a, r) { return a + r.days; }, 0);
+  total.present = allP; total.days = allD; total.pct = allD ? Math.round(allP * 100 / allD) : null;
+  return {
+    subtitle: b.code + ' · ' + x.course(b.course_id) + ' · ' + x.centre(b.centre_id), wide: true,
+    tables: [{ title: 'Attendance register', columns: cols, rows: rows, total: total }],
+    notes: ['P = present, L = late (counts as present), A = absent, blank = not marked, – = after the student left.',
+      'Minimum attendance for this course: ' + reg.min_pct + ' %.' + (idx.length ? '' : ' No training days in the chosen dates.')]
+  };
+}
+
+/* ---------- Enrolment vs target ---------- */
+function ce_rptEnrolment(P, user, x, opt) {
+  var by = ['centre', 'course', 'month'].indexOf(opt.by) !== -1 ? opt.by : 'centre';
+  var comps = {}, groups = {};
+  var group = function (key) { return groups[key] = groups[key] || { key: key, batches: {}, enrolled: 0, dropped: 0, completed: 0, target: null }; };
+  ce_live(P.store.all('BatchStudents')).forEach(function (e) {
+    var b = x.byId[e.batch_id];
+    if (!b || e.status === 'removed' || !x.inRange(e.enrolled_on || e.created_at)) return;
+    var g = group(by === 'centre' ? b.centre_id : by === 'course' ? b.course_id : String(e.enrolled_on || e.created_at).slice(0, 7));
+    g.batches[b.id] = true; g.enrolled++;
+    if (e.status === 'dropped') g.dropped++;
+    var c = comps[b.id] = comps[b.id] || ce_batchCompletion(P, b);
+    if (c.students[e.student_id] && c.students[e.student_id].completed) g.completed++;
+  });
+  if (by !== 'month' && !x.f.batch_id) {
+    ce_live(P.store.all('Projects')).forEach(function (pr) {
+      if (!ce_inScope(P, user, CE_ENTITIES.projects, pr) || (x.f.project_id && String(pr.id) !== String(x.f.project_id))) return;
+      if (by === 'centre') ce_json(pr.centre_targets, []).forEach(function (t) {
+        if (!t || !t.centre_id || (x.f.centre_id && String(t.centre_id) !== String(x.f.centre_id))) return;
+        if (!ce_inScope(P, user, CE_ENTITIES.centres, { id: t.centre_id })) return;
+        var g = group(t.centre_id); g.target = (g.target || 0) + Number(t.students || 0);
+      });
+      var courses = ce_ids(pr.course_ids);
+      if (by === 'course' && courses.length === 1 && Number(pr.target_students) && (!x.f.course_id || courses[0] === String(x.f.course_id))) {
+        var gc = group(courses[0]); gc.target = (gc.target || 0) + Number(pr.target_students);
+      }
+    });
+  }
+  var rows = Object.keys(groups).map(function (k) {
+    var g = groups[k];
+    return { label: by === 'centre' ? x.centre(k) : by === 'course' ? x.course(k) : k, batches: Object.keys(g.batches).length, enrolled: g.enrolled,
+      dropped: g.dropped, completed: g.completed, target: g.target, of_target: g.target ? ce_rptPct(g.enrolled, g.target) : null };
+  });
+  ce_rptSort(rows, 'label');
+  var sum = function (k) { return rows.reduce(function (a, r) { return a + (Number(r[k]) || 0); }, 0); };
+  var tt = sum('target');
+  return {
+    tables: [{
+      title: 'Enrolment by ' + by,
+      columns: [ce_rptCol('label', by === 'centre' ? 'Centre' : by === 'course' ? 'Course' : 'Month enrolled'), ce_rptCol('batches', 'Batches', 'num'), ce_rptCol('enrolled', 'Enrolled', 'num'),
+        ce_rptCol('dropped', 'Dropped out', 'num'), ce_rptCol('completed', 'Completed', 'num'), ce_rptCol('target', 'Target', 'num'), ce_rptCol('of_target', '% of target', 'pct')],
+      rows: rows,
+      total: { label: 'Total', batches: sum('batches'), enrolled: sum('enrolled'), dropped: sum('dropped'), completed: sum('completed'), target: tt || null, of_target: tt ? ce_rptPct(sum('enrolled'), tt) : null }
+    }],
+    notes: ['Targets come from each project (students per centre). Completed = training over and minimum attendance met.']
+  };
+}
+
+/* ---------- Category / gender / district ---------- */
+function ce_rptDemographics(P, user, x, opt) {
+  var dim = ['category', 'gender', 'district', 'qualification', 'disability'].indexOf(opt.dim) !== -1 ? opt.dim : 'category';
+  var seen = {}, groups = {}, total = 0;
+  var sex = function (g) { g = String(g || '').toLowerCase(); return g === 'male' || g === 'm' ? 'male' : g === 'female' || g === 'f' ? 'female' : 'other'; };
+  ce_live(P.store.all('BatchStudents')).forEach(function (e) {
+    if (!x.period[e.batch_id] || e.status === 'removed' || seen[e.student_id]) return;
+    seen[e.student_id] = true;
+    var s = x.maps.students[e.student_id] || {};
+    var v = String(s[dim] || '').trim() || 'Not recorded';
+    var g = groups[v] = groups[v] || { label: v, male: 0, female: 0, other: 0, total: 0 };
+    g[sex(s.gender)]++; g.total++; total++;
+  });
+  var rows = ce_rptSort(Object.keys(groups).map(function (k) { var g = groups[k]; g.share = ce_rptPct(g.total, total); return g; }), 'label');
+  var sum = function (k) { return rows.reduce(function (a, r) { return a + r[k]; }, 0); };
+  var label = { category: 'Category', gender: 'Gender', district: 'District', qualification: 'Qualification', disability: 'Disability' }[dim];
+  return {
+    tables: [{
+      title: 'Trainees by ' + label.toLowerCase(),
+      columns: [ce_rptCol('label', label), ce_rptCol('male', 'Male', 'num'), ce_rptCol('female', 'Female', 'num'), ce_rptCol('other', 'Other / not recorded', 'num'), ce_rptCol('total', 'Total', 'num'), ce_rptCol('share', '% of trainees', 'pct')],
+      rows: rows, total: { label: 'Total', male: sum('male'), female: sum('female'), other: sum('other'), total: total, share: total ? 100 : null }
+    }],
+    notes: ['Each trainee is counted once, from the batches in the filter (batches running in the chosen dates).']
+  };
+}
+
+/* ---------- Drop-out analysis ---------- */
+function ce_rptDropouts(P, user, x) {
+  var sessions = {};
+  ce_live(P.store.all('Sessions')).forEach(function (s) { if (x.period[s.batch_id] && s.status !== 'Cancelled') (sessions[s.batch_id] = sessions[s.batch_id] || []).push(s); });
+  var perBatch = {}, reasons = {}, stages = {}, detail = [], enrolled = 0;
+  var STAGES = ['Before training started', 'First quarter of the course', 'Second quarter', 'Third quarter', 'Last quarter', 'Date not recorded'];
+  ce_live(P.store.all('BatchStudents')).forEach(function (e) {
+    var b = x.period[e.batch_id];
+    if (!b || e.status === 'removed') return;
+    var pb = perBatch[b.id] = perBatch[b.id] || { batch: b.code, centre: x.centre(b.centre_id), enrolled: 0, dropped: 0 };
+    pb.enrolled++; enrolled++;
+    if (e.status !== 'dropped') return;
+    pb.dropped++;
+    var list = sessions[b.id] || [], reached = 0;
+    list.forEach(function (s) { if (s.status === 'Held' && e.left_on && s.date <= e.left_on) reached++; });
+    var ratio = list.length ? reached / list.length : 0;
+    var stage = !e.left_on ? STAGES[5] : reached === 0 ? STAGES[0] : ratio <= 0.25 ? STAGES[1] : ratio <= 0.5 ? STAGES[2] : ratio <= 0.75 ? STAGES[3] : STAGES[4];
+    var reason = String(e.reason || (x.maps.students[e.student_id] || {}).dropout_reason || '').trim() || 'Not recorded';
+    reasons[reason] = (reasons[reason] || 0) + 1;
+    stages[stage] = (stages[stage] || 0) + 1;
+    detail.push({ name: x.student(e.student_id), student_id: e.student_id, batch: b.code, centre: x.centre(b.centre_id), left_on: e.left_on || '', reached: list.length ? reached + ' of ' + list.length : '', stage: stage, reason: reason });
+  });
+  var dropped = detail.length;
+  var byReason = Object.keys(reasons).map(function (k) { return { label: k, count: reasons[k], share: ce_rptPct(reasons[k], dropped) }; }).sort(function (a, b) { return b.count - a.count; });
+  var byStage = STAGES.filter(function (s) { return stages[s]; }).map(function (s) { return { label: s, count: stages[s], share: ce_rptPct(stages[s], dropped) }; });
+  var batches = ce_rptSort(Object.keys(perBatch).map(function (k) { var r = perBatch[k]; r.rate = ce_rptPct(r.dropped, r.enrolled); return r; }), 'batch');
+  var cnt = [ce_rptCol('label', 'Reason'), ce_rptCol('count', 'Drop-outs', 'num'), ce_rptCol('share', '% of drop-outs', 'pct')];
+  return {
+    summary: [{ l: 'Enrolled', v: enrolled }, { l: 'Dropped out', v: dropped }, { l: 'Drop-out rate', v: ce_rptPct(dropped, enrolled), t: 'pct' }],
+    tables: [
+      { title: 'Reasons', columns: cnt, rows: byReason, total: { label: 'Total', count: dropped, share: dropped ? 100 : null } },
+      { title: 'Stage at which they left', columns: [ce_rptCol('label', 'Stage')].concat(cnt.slice(1)), rows: byStage },
+      { title: 'By batch', columns: [ce_rptCol('batch', 'Batch'), ce_rptCol('centre', 'Centre'), ce_rptCol('enrolled', 'Enrolled', 'num'), ce_rptCol('dropped', 'Dropped out', 'num'), ce_rptCol('rate', 'Drop-out %', 'pct')], rows: batches },
+      { title: 'Students who dropped out', columns: [ce_rptCol('name', 'Student'), ce_rptCol('student_id', 'ID'), ce_rptCol('batch', 'Batch'), ce_rptCol('left_on', 'Left on', 'date'), ce_rptCol('reached', 'Training days before leaving'), ce_rptCol('stage', 'Stage'), ce_rptCol('reason', 'Reason')], rows: detail }
+    ]
+  };
+}
+
+/* ---------- Assessment results ---------- */
+function ce_rptAssessments(P, user, x) {
+  var asm = {};
+  ce_live(P.store.all('Assessments')).forEach(function (a) { if (x.period[a.batch_id] && x.inRange(a.date)) asm[a.id] = a; });
+  var acc = function () { return { appeared: 0, absent: 0, passed: 0, pcts: [] }; };
+  var add = function (g, m) {
+    if (ce_true(m.absent) || m.result === 'Absent') { g.absent++; return; }
+    if (m.pct === '' || m.pct === null || m.pct === undefined) return;
+    g.appeared++; if (m.result === 'Pass') g.passed++; g.pcts.push(Number(m.pct));
+  };
+  var per = { asm: {}, batch: {}, trainer: {}, course: {} };
+  ce_live(P.store.all('AssessmentMarks')).forEach(function (m) {
+    var a = asm[m.assessment_id]; if (!a) return;
+    var b = x.period[a.batch_id];
+    [['asm', a.id], ['batch', b.id], ['trainer', b.lead_trainer_id || ''], ['course', b.course_id]].forEach(function (k) { add(per[k[0]][k[1]] = per[k[0]][k[1]] || acc(), m); });
+  });
+  var out = function (g, extra) { extra.appeared = g.appeared; extra.absent = g.absent; extra.passed = g.passed; extra.pass_pct = ce_rptPct(g.passed, g.appeared); extra.avg = ce_rptAvg(g.pcts); return extra; };
+  var res = [ce_rptCol('appeared', 'Appeared', 'num'), ce_rptCol('absent', 'Absent', 'num'), ce_rptCol('passed', 'Passed', 'num'), ce_rptCol('pass_pct', 'Pass %', 'pct'), ce_rptCol('avg', 'Average marks %', 'pct')];
+  var byAsm = Object.keys(per.asm).map(function (id) { var a = asm[id]; return out(per.asm[id], { batch: x.batch(a.batch_id), name: a.name, type: a.type || '', date: a.date }); })
+    .sort(function (a, b) { return (a.batch + a.date).localeCompare(b.batch + b.date); });
+  var all = acc();
+  Object.keys(per.batch).forEach(function (k) { var g = per.batch[k]; all.appeared += g.appeared; all.absent += g.absent; all.passed += g.passed; all.pcts = all.pcts.concat(g.pcts); });
+  var simple = function (key, label, name) { return ce_rptSort(Object.keys(per[key]).map(function (k) { return out(per[key][k], { label: name(k) }); }), 'label'); };
+  return {
+    tables: [
+      { title: 'By assessment', columns: [ce_rptCol('batch', 'Batch'), ce_rptCol('name', 'Assessment'), ce_rptCol('type', 'Type'), ce_rptCol('date', 'Date', 'date')].concat(res), rows: byAsm, total: out(all, { batch: 'Total' }) },
+      { title: 'By batch', columns: [ce_rptCol('label', 'Batch')].concat(res), rows: simple('batch', 'Batch', x.batch) },
+      { title: 'By trainer (lead trainer of the batch)', columns: [ce_rptCol('label', 'Trainer')].concat(res), rows: simple('trainer', 'Trainer', x.trainer) },
+      { title: 'By course', columns: [ce_rptCol('label', 'Course')].concat(res), rows: simple('course', 'Course', x.course) }
+    ],
+    notes: ['Counts every assessment held in the chosen dates (one line per student per assessment).']
+  };
+}
+
+/* ---------- Placement report ---------- */
+function ce_rptPlacements(P, user, x) {
+  var stats = ce_plcStats(P, user, { by: 'batch' }).filter(function (r) { return x.period[r.key]; });
+  var sum = function (k) { return stats.reduce(function (a, r) { return a + (Number(r[k]) || 0); }, 0); };
+  var employers = {};
+  ce_live(P.store.all('Employers')).forEach(function (e) { employers[e.id] = e.name; });
+  var fus = {};
+  ce_live(P.store.all('PlacementFollowups')).forEach(function (f) { (fus[f.placement_id] = fus[f.placement_id] || {})[f.due_month] = f; });
+  var fuText = function (f) { if (!f) return ''; if (f.checked_on) return f.still_employed === 'yes' ? 'Employed' : 'Left'; return f.due_date <= x.today ? 'Overdue' : 'Due ' + f.due_date; };
+  var salaries = [];
+  var detail = ce_live(P.store.all('Placements')).filter(function (p) { return x.period[p.batch_id]; }).map(function (p) {
+    if (Number(p.salary_monthly)) salaries.push(Number(p.salary_monthly));
+    var f = fus[p.id] || {};
+    return { name: x.student(p.student_id), student_id: p.student_id, batch: x.batch(p.batch_id), employer: p.employer_name || employers[p.employer_id] || '', type: p.type || '', role: p.role || '',
+      salary: Number(p.salary_monthly) || null, joining: p.joining_date || '', status: p.status || '', m3: fuText(f[3]), m6: fuText(f[6]), m12: fuText(f[12]) };
+  });
+  ce_rptSort(detail, 'batch');
+  return {
+    summary: [{ l: 'Completed training', v: sum('completed') }, { l: 'Placed', v: sum('placed') }, { l: 'Placed %', v: ce_rptPct(sum('placed'), sum('completed')), t: 'pct' }, { l: 'Average salary / month', v: salaries.length ? Math.round(salaries.reduce(function (a, b) { return a + b; }, 0) / salaries.length) : null, t: 'inr' }],
+    tables: [
+      { title: 'By batch', columns: [ce_rptCol('label', 'Batch'), ce_rptCol('completed', 'Completed', 'num'), ce_rptCol('placed', 'Placed', 'num'), ce_rptCol('placed_pct', 'Placed %', 'pct'), ce_rptCol('wage', 'Wage', 'num'),
+        ce_rptCol('self', 'Self-employed', 'num'), ce_rptCol('apprenticeship', 'Apprenticeship', 'num'), ce_rptCol('avg_salary', 'Avg salary', 'inr'), ce_rptCol('retained_3', 'Still employed 3 m', 'pct'), ce_rptCol('retained_6', '6 m', 'pct'), ce_rptCol('retained_12', '12 m', 'pct')],
+        rows: stats, total: { label: 'Total', completed: sum('completed'), placed: sum('placed'), placed_pct: ce_rptPct(sum('placed'), sum('completed')), wage: sum('wage'), self: sum('self'), apprenticeship: sum('apprenticeship') } },
+      { title: 'Placed students', wide: true, columns: [ce_rptCol('name', 'Student'), ce_rptCol('student_id', 'ID'), ce_rptCol('batch', 'Batch'), ce_rptCol('employer', 'Employer'), ce_rptCol('type', 'Type'), ce_rptCol('role', 'Role'),
+        ce_rptCol('salary', 'Salary / month', 'inr'), ce_rptCol('joining', 'Joined', 'date'), ce_rptCol('status', 'Status'), ce_rptCol('m3', '3 months'), ce_rptCol('m6', '6 months'), ce_rptCol('m12', '12 months')], rows: detail }
+    ],
+    notes: ['Retention % counts only follow-ups that have been checked.']
+  };
+}
+
+/* ---------- Trainer performance ---------- */
+function ce_rptTrainers(P, user, x) {
+  var hoursDefault = Number(ce_settingsMap(P).session_hours || 6);
+  var mins = function (t) { var m = String(t || '').match(/^(\d{1,2}):(\d{2})/); return m ? Number(m[1]) * 60 + Number(m[2]) : null; };
+  var held = {}, g = {};
+  var T = function (id) { return g[id] = g[id] || { days: 0, hours: 0, checkins: 0, reports: 0, marked: 0, present: 0, appeared: 0, passed: 0 }; };
+  ce_live(P.store.all('Sessions')).forEach(function (s) {
+    var b = x.period[s.batch_id];
+    if (!b || s.status !== 'Held' || !x.inRange(s.date)) return;
+    var tid = s.trainer_id || b.lead_trainer_id || '';
+    held[s.id] = tid;
+    var t = T(tid), a = mins(s.start_time || b.start_time), e = mins(s.end_time || b.end_time);
+    t.days++; t.hours += a !== null && e !== null && e > a ? (e - a) / 60 : hoursDefault;
+  });
+  ce_live(P.store.all('TrainerCheckins')).forEach(function (c) { if (held[c.session_id] !== undefined && c.check_in_at) T(held[c.session_id]).checkins++; });
+  var repDone = {};
+  ce_live(P.store.all('DailyReports')).forEach(function (r) { if (held[r.session_id] !== undefined && r.submitted_at && !repDone[r.session_id]) { repDone[r.session_id] = true; T(held[r.session_id]).reports++; } });
+  ce_live(P.store.all('Attendance')).forEach(function (a) { if (held[a.session_id] === undefined || !a.status) return; var t = T(held[a.session_id]); t.marked++; if (a.status === 'P' || a.status === 'L') t.present++; });
+  var asm = {};
+  ce_live(P.store.all('Assessments')).forEach(function (a) { var b = x.period[a.batch_id]; if (b && x.inRange(a.date)) asm[a.id] = b.lead_trainer_id || ''; });
+  ce_live(P.store.all('AssessmentMarks')).forEach(function (m) {
+    if (asm[m.assessment_id] === undefined || ce_true(m.absent) || m.result === 'Absent' || m.pct === '') return;
+    var t = T(asm[m.assessment_id]); t.appeared++; if (m.result === 'Pass') t.passed++;
+  });
+  var fb = {};
+  if (ce_can(P, user, 'feedback', 'view')) ce_fbOverview(P, user, { by: 'trainer' }).forEach(function (r) { fb[r.key] = r.score; });
+  var rows = Object.keys(g).map(function (id) {
+    var t = g[id], tr = x.maps.trainers[id] || {};
+    return { label: x.trainer(id), qualifications: tr.qualifications || '', days: t.days, hours: Math.round(t.hours * 10) / 10, checkin_pct: ce_rptPct(t.checkins, t.days),
+      report_pct: ce_rptPct(t.reports, t.days), att_pct: ce_rptPct(t.present, t.marked), feedback: fb[id] === undefined ? null : fb[id], pass_pct: ce_rptPct(t.passed, t.appeared) };
+  });
+  return {
+    tables: [{
+      title: 'Trainers', columns: [ce_rptCol('label', 'Trainer'), ce_rptCol('qualifications', 'Qualifications'), ce_rptCol('days', 'Days taught', 'num'), ce_rptCol('hours', 'Hours', 'num'),
+        ce_rptCol('checkin_pct', 'Checked in', 'pct'), ce_rptCol('report_pct', 'Daily reports submitted', 'pct'), ce_rptCol('att_pct', 'Student attendance', 'pct'), ce_rptCol('feedback', 'Feedback (out of 5)', 'num'), ce_rptCol('pass_pct', 'Pass %', 'pct')],
+      rows: ce_rptSort(rows, 'label')
+    }],
+    notes: ['Days taught = training days held in the chosen dates, by the trainer of that day.', 'Feedback is the average rating across all feedback received (not limited to the dates).']
+  };
+}
+
+/* ---------- Enquiry funnel ---------- */
+function ce_rptEnquiries(P, user, x) {
+  var stages = ce_enquiryStages(P);
+  var st = {};
+  stages.forEach(function (s) { st[s.value] = s; });
+  var rows = ce_live(P.store.all('Enquiries')).filter(function (e) {
+    return ce_inScope(P, user, CE_ENTITIES.enquiries, e) && x.inRange(e.created_at) && (!x.f.centre_id || String(e.centre_pref_id) === String(x.f.centre_id)) &&
+      (!x.f.course_id || String(e.course_interest_id) === String(x.f.course_id)) && (!x.f.project_id || String(e.project_id) === String(x.f.project_id));
+  });
+  var won = function (e) { return !!e.converted_student_id || !!(st[e.stage] && st[e.stage].success); };
+  var lost = function (e) { return !!(st[e.stage] && st[e.stage].final && !st[e.stage].success); };
+  var byStage = {}, bySource = {}, byUser = {};
+  rows.forEach(function (e) {
+    byStage[e.stage] = (byStage[e.stage] || 0) + 1;
+    [[bySource, e.source || 'Not recorded'], [byUser, e.counsellor_user_id || '']].forEach(function (p) {
+      var g = p[0][p[1]] = p[0][p[1]] || { total: 0, won: 0, lost: 0, open: 0, overdue: 0 };
+      g.total++;
+      if (won(e)) g.won++; else if (lost(e)) g.lost++; else { g.open++; if (e.next_followup_date && e.next_followup_date < x.today) g.overdue++; }
+    });
+  });
+  var n = rows.length;
+  var stageRows = stages.map(function (s) { return s.value; }).concat(Object.keys(byStage).filter(function (k) { return !st[k]; }))
+    .filter(function (k) { return byStage[k]; }).map(function (k) { return { label: k, count: byStage[k], share: ce_rptPct(byStage[k], n) }; });
+  var conv = function (map, name) {
+    return Object.keys(map).map(function (k) { var g = map[k]; return { label: name(k), total: g.total, won: g.won, rate: ce_rptPct(g.won, g.total), lost: g.lost, open: g.open, overdue: g.overdue }; })
+      .sort(function (a, b) { return b.total - a.total; });
+  };
+  var cols = function (l) { return [ce_rptCol('label', l), ce_rptCol('total', 'Enquiries', 'num'), ce_rptCol('won', 'Converted', 'num'), ce_rptCol('rate', 'Conversion %', 'pct'), ce_rptCol('lost', 'Lost', 'num'), ce_rptCol('open', 'Still open', 'num'), ce_rptCol('overdue', 'Follow-up overdue', 'num')]; };
+  var wonAll = rows.filter(won).length;
+  return {
+    summary: [{ l: 'Enquiries', v: n }, { l: 'Converted', v: wonAll }, { l: 'Conversion', v: ce_rptPct(wonAll, n), t: 'pct' }],
+    tables: [
+      { title: 'By stage', columns: [ce_rptCol('label', 'Stage'), ce_rptCol('count', 'Enquiries', 'num'), ce_rptCol('share', '% of all', 'pct')], rows: stageRows },
+      { title: 'By source', columns: cols('Source'), rows: conv(bySource, function (k) { return k; }) },
+      { title: 'By counsellor', columns: cols('Counsellor'), rows: conv(byUser, function (k) { return k ? ((x.maps.users[k] || {}).name || k) : 'Not assigned'; }) }
+    ],
+    notes: ['Enquiries are filtered by preferred centre, course of interest and the date they were received. The batch filter does not apply.']
+  };
+}
+
+/* ---------- Fees collection & dues ---------- */
+function ce_rptFees(P, user, x) {
+  var coll = ce_feeCollection(P, user, { from: x.from || '2000-01-01', to: x.to || x.today, centre_id: x.f.centre_id });
+  var rec = coll.rows.filter(function (r) { return x.byId[r.batch_id]; });
+  var byDate = {}, byCourse = {}, byMode = {}, tot = { c: 0, r: 0 };
+  rec.forEach(function (r) {
+    var a = ce_paise(r.amount), refund = r.kind === 'refund';
+    var course = x.byId[r.batch_id].course_id;
+    [[byDate, r.date], [byCourse, course]].forEach(function (p) { var g = p[0][p[1]] = p[0][p[1]] || { n: 0, c: 0, r: 0 }; g.n++; if (refund) g.r += a; else g.c += a; });
+    if (refund) tot.r += a; else { tot.c += a; byMode[r.mode || 'Other'] = (byMode[r.mode || 'Other'] || 0) + a; }
+  });
+  var money = function (map, name) { return Object.keys(map).sort().map(function (k) { var g = map[k]; return { label: name(k), n: g.n, collected: ce_rupees(g.c), refunded: ce_rupees(g.r), net: ce_rupees(g.c - g.r) }; }); };
+  var mcols = function (l) { return [ce_rptCol('label', l), ce_rptCol('n', 'Receipts', 'num'), ce_rptCol('collected', 'Collected', 'inr'), ce_rptCol('refunded', 'Refunded', 'inr'), ce_rptCol('net', 'Net', 'inr')]; };
+  var mtotal = { label: 'Total', n: rec.length, collected: ce_rupees(tot.c), refunded: ce_rupees(tot.r), net: ce_rupees(tot.c - tot.r) };
+  var dues = ce_feeDues(P, user, { centre_id: x.f.centre_id }).filter(function (d) { return x.byId[d.batch_id] && d.state !== 'Paid'; });
+  var dsum = function (k) { return ce_rupees(dues.reduce(function (a, d) { return a + ce_paise(d[k]); }, 0)); };
+  return {
+    summary: [{ l: 'Collected', v: ce_rupees(tot.c), t: 'inr' }, { l: 'Refunded', v: ce_rupees(tot.r), t: 'inr' }, { l: 'Outstanding now', v: dsum('balance'), t: 'inr' }, { l: 'Overdue now', v: dsum('overdue'), t: 'inr' }],
+    tables: [
+      { title: 'Collection by date', columns: mcols('Date'), rows: money(byDate, function (k) { return k; }), total: mtotal },
+      { title: 'Collection by course', columns: mcols('Course'), rows: money(byCourse, x.course), total: mtotal },
+      { title: 'Collection by mode', columns: [ce_rptCol('label', 'Mode'), ce_rptCol('amount', 'Collected', 'inr')], rows: Object.keys(byMode).sort().map(function (k) { return { label: k, amount: ce_rupees(byMode[k]) }; }) },
+      { title: 'Dues today (students who have not paid in full)', columns: [ce_rptCol('student_name', 'Student'), ce_rptCol('student_id', 'ID'), ce_rptCol('batch_code', 'Batch'), ce_rptCol('net', 'Fee', 'inr'),
+        ce_rptCol('paid', 'Paid', 'inr'), ce_rptCol('balance', 'Balance', 'inr'), ce_rptCol('overdue', 'Overdue', 'inr'), ce_rptCol('next_due_date', 'Next due', 'date'), ce_rptCol('state', 'Status')],
+        rows: dues.map(function (d) { return { student_name: d.student_name, student_id: d.student_id, batch_code: d.batch_code, net: d.net, paid: d.paid, balance: d.balance, overdue: d.overdue, next_due_date: d.next_due_date, state: d.state }; }),
+        total: { student_name: 'Total', net: dsum('net'), paid: dsum('paid'), balance: dsum('balance'), overdue: dsum('overdue') } },
+      { title: 'Receipts', columns: [ce_rptCol('date', 'Date', 'date'), ce_rptCol('receipt_no', 'Receipt'), ce_rptCol('student_name', 'Student'), ce_rptCol('batch_code', 'Batch'), ce_rptCol('kind', 'Type'), ce_rptCol('mode', 'Mode'), ce_rptCol('amount', 'Amount', 'inr')],
+        rows: rec.map(function (r) { return { date: r.date, receipt_no: r.receipt_no, student_name: r.student_name, batch_code: r.batch_code, kind: r.kind === 'refund' ? 'Refund' : 'Payment', mode: r.mode, amount: Number(r.amount) }; }) }
+    ],
+    notes: ['Collections use the receipt date. Dues are as of today and ignore the date filter.']
+  };
+}
+
+/* ---------- Stipend register ---------- */
+function ce_rptStipends(P, user, x) {
+  var lines = ce_stpRegister(P, user, { from: x.from ? x.from.slice(0, 7) : '', to: x.to ? x.to.slice(0, 7) : '' }).filter(function (l) { return x.byId[l.batch_id]; });
+  var groups = {}, tot = { n: 0, e: 0, a: 0, p: 0 };
+  lines.forEach(function (l) {
+    var k = l.period + '|' + l.batch_code, a = ce_true(l.eligible) ? ce_paise(l.amount) : 0, paid = l.status === 'Paid' || !!l.paid_on;
+    var g = groups[k] = groups[k] || { period: l.period, batch: l.batch_code, run_status: l.run_status, n: 0, e: 0, a: 0, p: 0 };
+    g.n++; tot.n++; if (ce_true(l.eligible)) { g.e++; tot.e++; } g.a += a; tot.a += a; if (paid) { g.p += a; tot.p += a; }
+  });
+  var rows = Object.keys(groups).sort().map(function (k) { var g = groups[k]; return { period: g.period, batch: g.batch, run_status: g.run_status, n: g.n, e: g.e, amount: ce_rupees(g.a), paid: ce_rupees(g.p) }; });
+  return {
+    tables: [
+      { title: 'By month and batch', columns: [ce_rptCol('period', 'Month'), ce_rptCol('batch', 'Batch'), ce_rptCol('run_status', 'Run status'), ce_rptCol('n', 'Students', 'num'), ce_rptCol('e', 'Eligible', 'num'), ce_rptCol('amount', 'Amount', 'inr'), ce_rptCol('paid', 'Paid', 'inr')],
+        rows: rows, total: { period: 'Total', n: tot.n, e: tot.e, amount: ce_rupees(tot.a), paid: ce_rupees(tot.p) } },
+      { title: 'Register', wide: true, columns: [ce_rptCol('period', 'Month'), ce_rptCol('batch_code', 'Batch'), ce_rptCol('name', 'Student'), ce_rptCol('student_id', 'ID'), ce_rptCol('days', 'Days present / held'), ce_rptCol('pct', 'Attendance', 'pct'),
+        ce_rptCol('eligible', 'Eligible'), ce_rptCol('amount', 'Amount', 'inr'), ce_rptCol('status', 'Status'), ce_rptCol('bank', 'Bank account'), ce_rptCol('paid_on', 'Paid on', 'date'), ce_rptCol('reference', 'Reference')],
+        rows: lines.map(function (l) { return { period: l.period, batch_code: l.batch_code, name: l.name, student_id: l.student_id, days: l.days_present + ' / ' + l.days_held, pct: l.pct === '' ? null : Number(l.pct),
+          eligible: ce_true(l.eligible) ? 'Yes' : 'No' + (l.reason ? ' – ' + l.reason : ''), amount: ce_true(l.eligible) ? Number(l.amount) : 0, status: l.status, bank: l.bank_account_masked, paid_on: l.paid_on || '', reference: l.reference || '' }; }) }
+    ],
+    notes: ['Bank accounts are shown masked. Months follow the stipend run period.']
+  };
+}
+
+/* ---------- Kit issue & stock ---------- */
+function ce_rptInventory(P, user, x) {
+  var per = {}, notIssued = [];
+  ce_live(P.store.all('BatchStudents')).forEach(function (e) {
+    var b = x.period[e.batch_id];
+    if (!b || e.status === 'removed') return;
+    (per[b.id] = per[b.id] || { batch: b.code, centre: x.centre(b.centre_id), enrolled: 0, issued: 0, not_issued: 0, students: {} }).enrolled++;
+    per[b.id].students[e.student_id] = true;
+  });
+  ce_live(P.store.all('KitIssues')).forEach(function (k) {
+    var g = per[k.batch_id];
+    if (!g || !g.students[k.student_id]) return;
+    if (k.status === 'issued') g.issued++;
+    else if (k.status === 'not_issued') { g.not_issued++; notIssued.push({ batch: g.batch, name: x.student(k.student_id), student_id: k.student_id, reason: k.reason || '' }); }
+  });
+  var rows = ce_rptSort(Object.keys(per).map(function (k) { var g = per[k]; return { batch: g.batch, centre: g.centre, enrolled: g.enrolled, issued: g.issued, not_issued: g.not_issued, pending: Math.max(0, g.enrolled - g.issued - g.not_issued) }; }), 'batch');
+  var sum = function (k) { return rows.reduce(function (a, r) { return a + r[k]; }, 0); };
+  var stock = ce_stockList(P, user, { centre_id: x.f.centre_id }).balances.map(function (b) { return { centre: x.centre(b.centre_id), item: b.item, balance: b.balance }; });
+  stock.sort(function (a, b) { return (a.centre + a.item).localeCompare(b.centre + b.item); });
+  return {
+    tables: [
+      { title: 'Kits by batch', columns: [ce_rptCol('batch', 'Batch'), ce_rptCol('centre', 'Centre'), ce_rptCol('enrolled', 'Students', 'num'), ce_rptCol('issued', 'Issued', 'num'), ce_rptCol('not_issued', 'Not issued (reason given)', 'num'), ce_rptCol('pending', 'Still to issue', 'num')],
+        rows: rows, total: { batch: 'Total', enrolled: sum('enrolled'), issued: sum('issued'), not_issued: sum('not_issued'), pending: sum('pending') } },
+      { title: 'Kits not issued', columns: [ce_rptCol('batch', 'Batch'), ce_rptCol('name', 'Student'), ce_rptCol('student_id', 'ID'), ce_rptCol('reason', 'Reason')], rows: notIssued },
+      { title: 'Stock in hand', columns: [ce_rptCol('centre', 'Centre'), ce_rptCol('item', 'Item'), ce_rptCol('balance', 'In stock', 'num')], rows: stock }
+    ],
+    notes: ['Stock in hand is as of today.']
+  };
+}
+
+/* ---------- Expense & cost per batch ---------- */
+function ce_rptCosts(P, user, x) {
+  var c = ce_expCosting(P, user, { by: 'batch', project_id: x.f.project_id });
+  var rows = c.rows.filter(function (r) { return x.period[r.key]; });
+  var cats = {}, s = {};
+  ['enrolled', 'completed', 'certified', 'placed'].forEach(function (k) { s[k] = rows.reduce(function (a, r) { return a + r[k]; }, 0); });
+  ['cost', 'income'].forEach(function (k) { s[k] = rows.reduce(function (a, r) { return a + ce_paise(r[k]); }, 0); });
+  rows.forEach(function (r) { Object.keys(r.by_category || {}).forEach(function (k) { cats[k] = (cats[k] || 0) + ce_paise(r.by_category[k]); }); });
+  var per = function (n) { return n ? ce_rupees(Math.round(s.cost / n)) : null; };
+  var centre = x.f.centre_id ? (x.maps.centres[x.f.centre_id] || {}).code : '';
+  return {
+    summary: [{ l: 'Batch costs', v: ce_rupees(s.cost), t: 'inr' }, { l: 'Income', v: ce_rupees(s.income), t: 'inr' }, { l: 'Cost per student', v: per(s.enrolled), t: 'inr' }, { l: 'Cost per placed', v: per(s.placed), t: 'inr' }],
+    tables: [
+      { title: 'By batch', wide: true, columns: [ce_rptCol('label', 'Batch'), ce_rptCol('enrolled', 'Students', 'num'), ce_rptCol('completed', 'Completed', 'num'), ce_rptCol('certified', 'Certified', 'num'), ce_rptCol('placed', 'Placed', 'num'),
+        ce_rptCol('cost', 'Cost', 'inr'), ce_rptCol('income', 'Income', 'inr'), ce_rptCol('margin', 'Income − cost', 'inr'), ce_rptCol('per_student', 'Per student', 'inr'), ce_rptCol('per_certified', 'Per certified', 'inr'), ce_rptCol('per_placed', 'Per placed', 'inr')],
+        rows: rows.map(function (r) { var o = {}; Object.keys(r).forEach(function (k) { if (k !== 'by_category') o[k] = r[k]; }); return o; }),
+        total: { label: 'Total', enrolled: s.enrolled, completed: s.completed, certified: s.certified, placed: s.placed, cost: ce_rupees(s.cost), income: ce_rupees(s.income), margin: ce_rupees(s.income - s.cost),
+          per_student: per(s.enrolled), per_certified: per(s.certified), per_placed: per(s.placed) } },
+      { title: 'Batch costs by category', columns: [ce_rptCol('label', 'Category'), ce_rptCol('amount', 'Amount', 'inr'), ce_rptCol('share', '% of cost', 'pct')],
+        rows: Object.keys(cats).sort().map(function (k) { return { label: k, amount: ce_rupees(cats[k]), share: ce_rptPct(cats[k], s.cost) }; }) },
+      { title: 'Centre costs not tied to a batch', columns: [ce_rptCol('centre', 'Centre'), ce_rptCol('cost', 'Cost', 'inr')],
+        rows: x.f.batch_id ? [] : (c.centre_costs || []).filter(function (r) { return !centre || r.centre === centre; }) }
+    ],
+    notes: ['Counts approved and paid expenses. Income = bills submitted to the funder for the batch plus student fees received.']
+  };
+}
+
+/* ---------- Complaint register ---------- */
+function ce_rptComplaints(P, user, x) {
+  var rows = ce_live(P.store.all('Complaints')).filter(function (c) {
+    return ce_inScope(P, user, CE_ENTITIES.complaints, c) && x.inRange(c.created_at) && (!x.f.centre_id || String(c.centre_id) === String(x.f.centre_id)) && (!x.f.batch_id || String(c.batch_id) === String(x.f.batch_id));
+  });
+  var done = function (c) { return c.status === 'Resolved' || c.status === 'Closed'; };
+  var cats = {}, statuses = {};
+  var detail = rows.map(function (c) {
+    var opened = String(c.created_at).slice(0, 10), fin = String(c.resolved_at || c.closed_at || '').slice(0, 10);
+    var days = done(c) && fin ? ce_daysBetween(opened, fin) : null, overdue = !done(c) && c.due_date && c.due_date < x.today;
+    var g = cats[c.category] = cats[c.category] || { total: 0, open: 0, resolved: 0, overdue: 0, days: [] };
+    g.total++; if (done(c)) { g.resolved++; if (days !== null) g.days.push(days); } else g.open++; if (overdue) g.overdue++;
+    statuses[c.status] = (statuses[c.status] || 0) + 1;
+    var who = x.maps.users[c.assigned_user_id];
+    return { ticket: c.ticket_no || c.id, opened: opened, category: c.category, priority: c.priority, status: c.status, centre: c.centre_id ? x.centre(c.centre_id) : '', batch: c.batch_id ? x.batch(c.batch_id) : '',
+      assigned: who ? who.name : '', due: c.due_date || '', resolved: fin, days: days, overdue: overdue ? 'Yes' : '', sensitive: ce_true(c.is_sensitive) ? 'Yes' : '' };
+  }).sort(function (a, b) { return b.opened.localeCompare(a.opened); });
+  var allDays = [];
+  Object.keys(cats).forEach(function (k) { allDays = allDays.concat(cats[k].days); });
+  return {
+    summary: [{ l: 'Complaints', v: rows.length }, { l: 'Open', v: rows.filter(function (c) { return !done(c); }).length }, { l: 'Average days to resolve', v: ce_rptAvg(allDays) }],
+    tables: [
+      { title: 'By category', columns: [ce_rptCol('label', 'Category'), ce_rptCol('total', 'Complaints', 'num'), ce_rptCol('open', 'Open', 'num'), ce_rptCol('resolved', 'Resolved / closed', 'num'), ce_rptCol('overdue', 'Past due date', 'num'), ce_rptCol('avg', 'Average days to resolve', 'num')],
+        rows: Object.keys(cats).sort().map(function (k) { var g = cats[k]; return { label: k, total: g.total, open: g.open, resolved: g.resolved, overdue: g.overdue, avg: ce_rptAvg(g.days) }; }) },
+      { title: 'By status', columns: [ce_rptCol('label', 'Status'), ce_rptCol('count', 'Complaints', 'num')], rows: CE_COMPLAINT_STATUSES.filter(function (s) { return statuses[s]; }).map(function (s) { return { label: s, count: statuses[s] }; }) },
+      { title: 'Register', wide: true, columns: [ce_rptCol('ticket', 'Ticket'), ce_rptCol('opened', 'Opened', 'date'), ce_rptCol('category', 'Category'), ce_rptCol('priority', 'Priority'), ce_rptCol('status', 'Status'), ce_rptCol('centre', 'Centre'),
+        ce_rptCol('batch', 'Batch'), ce_rptCol('assigned', 'Assigned to'), ce_rptCol('due', 'Due', 'date'), ce_rptCol('resolved', 'Resolved', 'date'), ce_rptCol('days', 'Days', 'num'), ce_rptCol('overdue', 'Overdue'), ce_rptCol('sensitive', 'Sensitive')], rows: detail }
+    ],
+    notes: ['Complainant names and complaint text are not included. Sensitive complaints appear only for the people handling them.']
+  };
+}
+
+/* ---------- Audit log ---------- */
+function ce_rptAudit(P, user, x, opt) {
+  var who = String(opt.user || '').toLowerCase().trim();
+  var local = function (at) { var t = Date.parse(at); return isNaN(t) ? String(at || '') : new Date(t + CE_TZ_OFFSET_MIN * 60000).toISOString().slice(0, 16).replace('T', ' '); };
+  var rows = [];
+  var all = P.store.all('AuditLog');
+  for (var i = all.length - 1; i >= 0 && rows.length < 5000; i--) {
+    var a = all[i], when = local(a.at);
+    if (!x.inRange(when) || (who && String(a.user_email).toLowerCase().indexOf(who) === -1)) continue;
+    rows.push({ when: when, user: a.user_email, action: a.action, entity: a.entity, record: a.record_id, summary: a.summary });
+  }
+  return {
+    tables: [{ title: 'Changes', wide: true, columns: [ce_rptCol('when', 'When (IST)'), ce_rptCol('user', 'User'), ce_rptCol('action', 'Action'), ce_rptCol('entity', 'Area'), ce_rptCol('record', 'Record'), ce_rptCol('summary', 'What')], rows: rows }],
+    notes: ['Newest first' + (rows.length >= 5000 ? '; only the latest 5,000 entries are shown — narrow the dates for more.' : '.') + ' Centre and batch filters do not apply to the audit log.']
+  };
+}
+
+var CE_REPORT_FNS = {
+  attendance: ce_rptAttendance, enrolment: ce_rptEnrolment, demographics: ce_rptDemographics, dropouts: ce_rptDropouts, assessments: ce_rptAssessments,
+  placements: ce_rptPlacements, trainers: ce_rptTrainers, enquiries: ce_rptEnquiries, fees: ce_rptFees, stipends: ce_rptStipends, inventory: ce_rptInventory,
+  costs: ce_rptCosts, complaints: ce_rptComplaints, audit: ce_rptAudit
+};
+
+/** p: { key, filters: { project_id, centre_id, course_id, batch_id, from, to }, options } */
+function ce_rptRun(P, user, p) {
+  ce_require(P, user, 'reports', 'view');
+  var def = CE_REPORTS.filter(function (r) { return r.key === p.key; })[0];
+  if (!def || !CE_REPORT_FNS[def.key]) throw ce_err('bad_request', 'Unknown report.');
+  ce_require(P, user, def.module, 'view');
+  var x = ce_rptCtx(P, user, p.filters || {});
+  var out = CE_REPORT_FNS[def.key](P, user, x, p.options || {});
+  var s = ce_settingsMap(P);
+  out.key = def.key; out.title = def.title; out.filters_text = ce_rptFilterText(x);
+  out.generated_at = P.now(); out.generated_by = user.name || user.email; out.org = s.org_name || 'The Beginners';
+  out.can_export = ce_rptCanExport(P, user);
+  return out;
+}
+
+/** Logged when someone downloads a report as Excel or PDF. */
+function ce_rptExported(P, user, p) {
+  ce_require(P, user, 'reports', 'view');
+  if (!ce_rptCanExport(P, user)) throw ce_err('forbidden', 'Your account cannot download reports.');
+  var def = CE_REPORTS.filter(function (r) { return r.key === p.key; })[0];
+  if (!def) throw ce_err('bad_request', 'Unknown report.');
+  ce_audit(P, user.email, 'export', 'reports', def.key, def.title + ' downloaded as ' + (p.format === 'pdf' ? 'PDF' : 'Excel') + (p.filters_text ? ' (' + String(p.filters_text).slice(0, 200) + ')' : ''));
+  return true;
+}
+
 function ce_route(P, req) {
   var a = req.action;
   var p = req.payload || {};
@@ -5546,6 +6108,9 @@ function ce_route(P, req) {
     case 'exp.file': return ce_expFile(P, user, p);
     case 'exp.trainerPay': return p.commit ? locked(function () { return ce_expTrainerPay(P, user, p); }) : ce_expTrainerPay(P, user, p);
     case 'exp.costing': return ce_expCosting(P, user, p);
+    case 'rpt.catalog': return ce_rptCatalog(P, user);
+    case 'rpt.run': return ce_rptRun(P, user, p);
+    case 'rpt.exported': return locked(function () { return ce_rptExported(P, user, p); });
     case 'stp.calc': return locked(function () { return ce_stpCalc(P, user, p); });
     case 'stp.run': return ce_stpRun(P, user, p);
     case 'stp.action': return locked(function () { return ce_stpAction(P, user, p); });

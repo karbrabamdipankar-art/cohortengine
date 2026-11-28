@@ -1,9 +1,9 @@
 // Student portal (portal.html): sign in with student ID / mobile + date of birth; own data only.
-import { h, clear, pill, fmtDate, toast } from './ui.js?v=0.18.0';
-import { call, siteUrl } from './api.js?v=0.18.0';
-import { renderCertificates } from './certificate.js?v=0.18.0';
-import { logoDataUrl } from './report.js?v=0.18.0';
-import { inr } from './bill.js?v=0.18.0';
+import { h, clear, pill, fmtDate, toast } from './ui.js?v=0.19.0';
+import { call, siteUrl } from './api.js?v=0.19.0';
+import { renderCertificates } from './certificate.js?v=0.19.0';
+import { logoDataUrl } from './report.js?v=0.19.0';
+import { inr } from './bill.js?v=0.19.0';
 
 const app = document.getElementById('app');
 const KEY = 'ce_portal_token';
