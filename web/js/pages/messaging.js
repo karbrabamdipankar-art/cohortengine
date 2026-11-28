@@ -1,10 +1,10 @@
 // Messages: compose (WhatsApp click-to-send or email) to a batch, guardians, enquiries or staff;
 // history; templates with {placeholders}; staff inbox (announcements).
-import { h, clear, pill, fmtDate, fmtDateTime, toast, confirmDialog, formDialog, spinner, emptyState, isTrue } from '../ui.js?v=0.15.0';
-import { icon } from '../icons.js?v=0.15.0';
-import { api } from '../api.js?v=0.15.0';
-import { state, can, me, centreOptions, roleLabel, centreCode } from '../state.js?v=0.15.0';
-import { setTopTabs, refreshBadges } from '../shell.js?v=0.15.0';
+import { h, clear, pill, fmtDate, fmtDateTime, toast, confirmDialog, formDialog, spinner, emptyState, isTrue } from '../ui.js?v=0.16.0';
+import { icon } from '../icons.js?v=0.16.0';
+import { api } from '../api.js?v=0.16.0';
+import { state, can, me, centreOptions, roleLabel, centreCode } from '../state.js?v=0.16.0';
+import { setTopTabs, refreshBadges } from '../shell.js?v=0.16.0';
 
 export const MODULE = 'messaging';
 const PLACEHOLDERS = ['first_name', 'name', 'course', 'batch_code', 'venue', 'start_date', 'end_date', 'start_time', 'end_time', 'next_class_date',

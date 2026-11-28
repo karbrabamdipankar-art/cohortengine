@@ -724,6 +724,44 @@ const s_lump = call(ACC, 'entity.save', { entity: 'stipendrules', record: { cour
 const s_lr = call(ACC, 'stp.calc', { batch_id: s_bs.id, period: '2027-08', rule_id: s_lump.id }).data;
 ok(s_lr.lines.find((l) => l.student_id === s_sp1.id).amount === 1500 && s_lr.lines.find((l) => l.student_id === s_sp2.id).status === 'Not eligible', 'lump sum in the final month for students who completed');
 
+// ---------- 3c: expenses & costing ----------
+const ex1 = call(ACC, 'entity.save', { entity: 'expenses', record: { batch_id: bm.id, category: 'Materials & kits', amount: '2,000', date: '2027-08-05', description: 'Practice files and pens', vendor: 'Stationery Mart', status: 'Approved' } });
+ok(ex1.ok && ex1.data.status === 'Submitted' && ex1.data.centre_id === shl.id && ex1.data.project_id === prj.id && ex1.data.amount === 2000, 'expense submitted; centre and project from the batch; status cannot be set directly');
+ok(/future/.test(call(ACC, 'entity.save', { entity: 'expenses', record: { batch_id: bm.id, category: 'Travel', amount: 10, date: '2027-09-01', description: 'x' } }).error.message), 'no future-dated expenses');
+ok(/category/.test(call(ACC, 'entity.save', { entity: 'expenses', record: { batch_id: bm.id, category: 'Fun', amount: 10, date: '2027-08-05', description: 'x' } }).error.message), 'category must be from the list');
+ok(call(ACC, 'exp.decide', { ids: [ex1.data.id], approve: true }).error.code === 'forbidden', 'accounts cannot approve');
+const exM = call(M, 'entity.save', { entity: 'expenses', record: { centre_id: shl.id, category: 'Utilities', amount: 800, date: '2027-08-04', description: 'Electricity, August' } }).data;
+ok(call(M, 'exp.decide', { ids: [exM.id], approve: true }).error.code === 'forbidden' && call(A, 'exp.decide', { ids: [exM.id], approve: true }).ok, 'nobody approves their own expense (Super Admin excepted)');
+ok(/reason/.test(call(M, 'exp.decide', { ids: [ex1.data.id], approve: false }).error.message), 'rejecting needs a reason');
+call(M, 'exp.decide', { ids: [ex1.data.id], approve: false, reason: 'Attach the bill' });
+ok(call(ACC, 'entity.save', { entity: 'expenses', record: { id: ex1.data.id, description: 'Practice files and pens (bill attached)' } }).data.status === 'Submitted', 'fixing a rejected expense resubmits it');
+const exUp = call(ACC, 'exp.upload', { id: ex1.data.id, name: 'bill.pdf', mime: 'application/pdf', data: 'JVBERi0xLjQK' }).data;
+ok(exUp.bill_file_id && P.drive.files[exUp.bill_file_id].path === 'Centres/SHL/Expenses/2027-28' && /\.pdf$/.test(call(ACC, 'exp.file', { id: ex1.data.id }).data.name), 'bill stored in Drive by year');
+ok(/approved before/.test(call(ACC, 'exp.paid', { ids: [ex1.data.id], paid_on: '2027-08-06', mode: 'UPI', reference: 'U1' }).error.message), 'pay only after approval');
+call(M, 'exp.decide', { ids: [ex1.data.id], approve: true });
+ok(/reference/.test(call(ACC, 'exp.paid', { ids: [ex1.data.id], paid_on: '2027-08-06', mode: 'UPI' }).error.message), 'payment reference needed');
+ok(call(ACC, 'exp.paid', { ids: [ex1.data.id], paid_on: '2027-08-06', mode: 'UPI', reference: 'UPI55' }).data.updated === 1, 'expense paid');
+ok(/cannot be changed/.test(call(ACC, 'entity.save', { entity: 'expenses', record: { id: ex1.data.id, amount: 1 } }).error.message) && /cannot be deleted/.test(call(ACC, 'entity.delete', { entity: 'expenses', id: ex1.data.id }).error.message), 'paid expense is locked');
+// Trainer pay from the sessions taught
+call(A, 'entity.save', { entity: 'trainers', record: { id: trA.id, pay_basis: 'Per hour', pay_rate: 300 } });
+let tp = call(ACC, 'exp.trainerPay', { batch_id: ba.id }).data;
+const tpl1 = tp.lines.find((l) => l.trainer_id === trA.id);
+ok(tp.held_days === 3 && tpl1.days === 3 && tpl1.hours === 18 && tpl1.amount === 5400 && /scheduled hours/.test(tpl1.note), 'per hour: 3 days × 6 h × ₹300');
+call(ACC, 'exp.trainerPay', { batch_id: ba.id, commit: true });
+tp = call(ACC, 'exp.trainerPay', { batch_id: ba.id, commit: true }).data;
+const tpExp = P.tables.Expenses.filter((e) => e.source === 'trainer_pay' && e.batch_id === ba.id);
+ok(tpExp.length === 1 && tpExp[0].amount === 5400 && tpExp[0].status === 'Submitted' && tp.lines[0].existing.id === tpExp[0].id, 'trainer pay expense created once (re-running updates it)');
+call(A, 'entity.save', { entity: 'trainers', record: { id: trA.id, pay_basis: 'Per batch', pay_rate: 14000 } });
+ok(call(ACC, 'exp.trainerPay', { batch_id: ba.id }).data.lines[0].amount === 3000, 'per batch: share of days taught (3 of 14)');
+// Costing
+const cst = call(ACC, 'exp.costing', { by: 'batch' }).data;
+const cm = cst.rows.find((r) => r.key === bm.id);
+ok(cm && cm.cost === 2000 && cm.by_category['Materials & kits'] === 2000 && cm.enrolled === 1 && cm.certified === 1 && cm.placed === 1 && cm.per_student === 2000 && cm.per_placed === 2000, 'cost per batch, per student, per certified and per placed student');
+ok(cm.income > 0 && cm.margin === cm.income - cm.cost, 'income from bills and fees, and the margin');
+ok(cst.centre_costs.some((c) => c.centre === 'SHL' && c.cost === 800), 'centre-level costs shown separately');
+ok(call(ACC, 'exp.costing', { by: 'centre' }).data.rows.find((r) => /^SHL/.test(r.label)).cost >= 2000, 'costing by centre');
+ok(call(TA, 'exp.costing', {}).ok === false, 'trainer cannot see costing');
+
 // Regression: Phase 0 rules still hold
 ok(/own account/.test(call(A, 'entity.setActive', { entity: 'users', id: meta.me.id, active: false }).error.message), 'cannot deactivate self');
 ok(call(V, 'entity.list', { entity: 'users' }).error.code === 'forbidden', 'viewer cannot list users');

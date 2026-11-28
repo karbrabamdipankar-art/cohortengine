@@ -1,5 +1,5 @@
 // Roles, modules and statuses come from the shared core (single source of truth).
-import { CE_ROLES, CE_MODULES, CE_ROLE_DEFAULTS, CE_WEEKDAYS } from './core.gen.js?v=0.15.0';
+import { CE_ROLES, CE_MODULES, CE_ROLE_DEFAULTS, CE_WEEKDAYS } from './core.gen.js?v=0.16.0';
 
 export const ROLES = CE_ROLES;
 export const MODULES = CE_MODULES;
@@ -11,6 +11,5 @@ export const OP_LETTERS = { view: 'V', create: 'C', edit: 'E', delete: 'D', expo
 
 /** What each not-yet-built module will do (shown on its "coming soon" page). */
 export const MODULE_INFO = {
-  expenses: 'Expenses per batch/centre and cost per student.',
   reports: 'Batch Final Report (evidence pack), registers, project summaries and exports.'
 };

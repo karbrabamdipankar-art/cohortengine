@@ -1,10 +1,10 @@
 // CohortEngine — startup: sign-in → load meta → shell → router.
-import { api, hasToken, setToken } from './api.js?v=0.15.0';
-import { state } from './state.js?v=0.15.0';
-import { renderShell } from './shell.js?v=0.15.0';
-import { startRouter, stopRouter } from './router.js?v=0.15.0';
-import { showLogin } from './pages/login.js?v=0.15.0';
-import { closePanel } from './ui.js?v=0.15.0';
+import { api, hasToken, setToken } from './api.js?v=0.16.0';
+import { state } from './state.js?v=0.16.0';
+import { renderShell } from './shell.js?v=0.16.0';
+import { startRouter, stopRouter } from './router.js?v=0.16.0';
+import { showLogin } from './pages/login.js?v=0.16.0';
+import { closePanel } from './ui.js?v=0.16.0';
 
 const root = document.getElementById('app');
 
