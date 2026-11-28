@@ -16,12 +16,13 @@ export function setToken(t) {
 }
 export const hasToken = () => !!token;
 
-export async function call(action, payload = {}) {
-  const req = { action, payload, token };
+/** tok: use this token instead of the staff session (the student portal has its own). */
+export async function call(action, payload = {}, tok) {
+  const req = { action, payload, token: tok !== undefined ? tok : token };
   let res;
   try {
     if (DEMO) {
-      mock = mock || (await import('./mock.js?v=0.16.0'));
+      mock = mock || (await import('./mock.js?v=0.17.0'));
       res = await mock.handle(JSON.parse(JSON.stringify(req)));
     } else {
       // text/plain body = "simple" request, so no CORS preflight against Apps Script.
@@ -36,7 +37,7 @@ export async function call(action, payload = {}) {
   if (!res.ok) {
     const err = new Error(res.error?.message || 'Something went wrong.');
     err.code = res.error?.code || 'error';
-    if (err.code === 'session') {
+    if (err.code === 'session' && tok === undefined) {
       setToken(null);
       window.dispatchEvent(new CustomEvent('ce:session-expired', { detail: err.message }));
     }

@@ -1,5 +1,5 @@
 // Roles, modules and statuses come from the shared core (single source of truth).
-import { CE_ROLES, CE_MODULES, CE_ROLE_DEFAULTS, CE_WEEKDAYS } from './core.gen.js?v=0.16.0';
+import { CE_ROLES, CE_MODULES, CE_ROLE_DEFAULTS, CE_WEEKDAYS } from './core.gen.js?v=0.17.0';
 
 export const ROLES = CE_ROLES;
 export const MODULES = CE_MODULES;

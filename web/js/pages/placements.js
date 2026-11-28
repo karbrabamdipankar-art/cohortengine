@@ -1,10 +1,10 @@
 // Placements: placement records, drives (with candidates), employers, 3/6/12-month follow-ups, outcomes.
-import { h, clear, pill, fmtDate, fmtMoney, toast, confirmDialog, formDialog, spinner, emptyState, openPanel, isTrue } from '../ui.js?v=0.16.0';
-import { icon } from '../icons.js?v=0.16.0';
-import { api, saveBase64 } from '../api.js?v=0.16.0';
-import { state, can, centreCode, centreOptions } from '../state.js?v=0.16.0';
-import { setTopTabs } from '../shell.js?v=0.16.0';
-import { buildForm } from '../form.js?v=0.16.0';
+import { h, clear, pill, fmtDate, fmtMoney, toast, confirmDialog, formDialog, spinner, emptyState, openPanel, isTrue } from '../ui.js?v=0.17.0';
+import { icon } from '../icons.js?v=0.17.0';
+import { api, saveBase64 } from '../api.js?v=0.17.0';
+import { state, can, centreCode, centreOptions } from '../state.js?v=0.17.0';
+import { setTopTabs } from '../shell.js?v=0.17.0';
+import { buildForm } from '../form.js?v=0.17.0';
 
 export const MODULE = 'placements';
 const STATUS_PILL = { Offered: 'orange', Joined: 'green', Left: 'grey' };

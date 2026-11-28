@@ -1,12 +1,12 @@
 // Settings: organisation details, dropdown lists, roles & permissions.
-import { h, clear, toast, spinner, emptyState, isTrue, formDialog } from '../ui.js?v=0.16.0';
-import { icon } from '../icons.js?v=0.16.0';
-import { api } from '../api.js?v=0.16.0';
-import { state, can, me } from '../state.js?v=0.16.0';
-import { setTopTabs } from '../shell.js?v=0.16.0';
-import { alertsTab } from './settingsAlerts.js?v=0.16.0';
-import { buildForm } from '../form.js?v=0.16.0';
-import { OP_KEYS, OP_LETTERS } from '../rules.js?v=0.16.0';
+import { h, clear, toast, spinner, emptyState, isTrue, formDialog } from '../ui.js?v=0.17.0';
+import { icon } from '../icons.js?v=0.17.0';
+import { api } from '../api.js?v=0.17.0';
+import { state, can, me } from '../state.js?v=0.17.0';
+import { setTopTabs } from '../shell.js?v=0.17.0';
+import { alertsTab } from './settingsAlerts.js?v=0.17.0';
+import { buildForm } from '../form.js?v=0.17.0';
+import { OP_KEYS, OP_LETTERS } from '../rules.js?v=0.17.0';
 
 export const MODULE = 'settings';
 
@@ -81,6 +81,13 @@ function orgTab(body) {
         { key: 'certificate_prefix', label: 'Certificate number prefix', help: 'Certificates are numbered PREFIX/2026/00001, restarting each year.' },
         { key: 'grade_bands', label: 'Grades (grade:minimum %)', help: 'Highest first, e.g. A+:90, A:80, B:65, C:50, D:40. Below the pass mark the grade is F.' },
         { key: 'public_site_url', label: 'Public address for certificate QR codes', help: 'Filled in automatically the first time a certificate is issued. Change only if the app moves to a new address.' }
+      ]
+    },
+    {
+      title: 'Student portal',
+      note: 'Students sign in with their student ID (or registered mobile number) and date of birth. They see only their own batch, timetable, attendance, results, certificate, fees, stipends and messages, and can raise complaints. Link: ' + location.origin + location.pathname.replace(/[^/]*$/, '') + 'portal.html',
+      fields: [
+        { key: 'portal_enabled', label: 'Student portal open', type: 'select', options: [{ value: 'no', label: 'No (closed)' }, { value: 'yes', label: 'Yes' }] }
       ]
     },
     {

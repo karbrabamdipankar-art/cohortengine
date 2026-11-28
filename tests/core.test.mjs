@@ -762,6 +762,34 @@ ok(cst.centre_costs.some((c) => c.centre === 'SHL' && c.cost === 800), 'centre-l
 ok(call(ACC, 'exp.costing', { by: 'centre' }).data.rows.find((r) => /^SHL/.test(r.label)).cost >= 2000, 'costing by centre');
 ok(call(TA, 'exp.costing', {}).ok === false, 'trainer cannot see costing');
 
+// ---------- 3d: student portal ----------
+call(A, 'entity.save', { entity: 'students', record: { id: sx.id, dob: '2003-05-14' } });
+ok(call(null, 'portal.config', {}).data.open === false && call(null, 'portal.login', { id: sx.id, dob: '2003-05-14' }).error.code === 'forbidden', 'portal closed until switched on');
+call(A, 'settings.save', { values: { portal_enabled: 'yes' } });
+ok(call(null, 'portal.login', { id: sx.id, dob: '2003-05-15' }).error.code === 'auth', 'wrong date of birth refused');
+const q_pLogin = call(null, 'portal.login', { id: sx.id.toLowerCase(), dob: '2003-05-14' });
+ok(q_pLogin.ok && q_pLogin.data.name === 'Zed Complete', 'sign in with student ID (any case) + date of birth');
+const q_PT = q_pLogin.data.token;
+call(A, 'entity.save', { entity: 'students', record: { id: s_sp2.id, dob: '2004-01-01' } });
+for (let i = 0; i < 5; i++) call(null, 'portal.login', { id: '98555 00002', dob: '2000-01-01' });
+ok(call(null, 'portal.login', { id: '9855500002', dob: '2004-01-01' }).error.code === 'locked', 'locked after 5 wrong tries in an hour');
+const q_ph = call(q_PT, 'portal.home', {}).data;
+const q_pb = q_ph.batches.find((b) => b.id === bm.id);
+ok(q_ph.profile.name === 'Zed Complete' && q_pb && q_pb.attendance.pct === 100 && q_pb.timetable.length === 1 && q_pb.timetable[0].mark === 'P', 'own batch, timetable and attendance');
+ok(q_pb.result && q_pb.result.result === 'Pass' && q_ph.certificates.length === 1 && q_ph.certificates[0].verify_code, 'result and certificate');
+ok(!('bank_account_enc' in q_ph.profile) && !JSON.stringify(q_ph).includes('enc:'), 'no encrypted or private fields');
+ok(call(q_PT, 'entity.list', { entity: 'students' }).error.code === 'session', 'portal token cannot use staff actions');
+const q_cr = call(q_PT, 'portal.certificate', { certificate_id: q_ph.certificates[0].id, site_url: 'https://x/' });
+ok(q_cr.ok && q_cr.data.student_name === 'Zed Complete' && q_cr.data.qr.startsWith('data:image/png'), 'own certificate to print');
+const q_otherCert = P.tables.Certificates.find((c) => c.student_id !== sx.id && c.status !== 'Revoked');
+ok(call(q_PT, 'portal.certificate', { certificate_id: q_otherCert.id }).error.code === 'not_found', 'cannot open another student’s certificate');
+ok(/describe/.test(call(q_PT, 'portal.complaint', { category: 'Facility', description: 'bad' }).error.message), 'complaint needs a description');
+const q_pc = call(q_PT, 'portal.complaint', { batch_id: bm.id, category: 'Facility', description: 'The fan in the classroom does not work.' }).data;
+ok(/^CMP-/.test(q_pc.ticket_no) && call(M, 'entity.list', { entity: 'complaints' }).data.some((c) => c.ticket_no === q_pc.ticket_no && c.student_id === sx.id), 'portal complaint reaches the centre');
+ok(call(q_PT, 'portal.home', {}).data.complaints.some((c) => c.ticket_no === q_pc.ticket_no && c.status === 'Open'), 'student tracks own complaint');
+call(q_PT, 'portal.logout', {});
+ok(call(q_PT, 'portal.home', {}).error.code === 'session', 'signed out');
+
 // Regression: Phase 0 rules still hold
 ok(/own account/.test(call(A, 'entity.setActive', { entity: 'users', id: meta.me.id, active: false }).error.message), 'cannot deactivate self');
 ok(call(V, 'entity.list', { entity: 'users' }).error.code === 'forbidden', 'viewer cannot list users');

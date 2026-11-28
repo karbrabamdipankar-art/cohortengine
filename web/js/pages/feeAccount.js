@@ -1,10 +1,10 @@
 // Fee account slide-over (shared by the Fees page and the batch's Fees tab).
-import { h, clear, pill, fmtDate, toast, formDialog, confirmDialog, openPanel, spinner, emptyState } from '../ui.js?v=0.16.0';
-import { api, saveBase64 } from '../api.js?v=0.16.0';
-import { state, me } from '../state.js?v=0.16.0';
-import { inr } from '../bill.js?v=0.16.0';
-import { renderReceipt } from '../receipt.js?v=0.16.0';
-import { logoDataUrl } from '../report.js?v=0.16.0';
+import { h, clear, pill, fmtDate, toast, formDialog, confirmDialog, openPanel, spinner, emptyState } from '../ui.js?v=0.17.0';
+import { api, saveBase64 } from '../api.js?v=0.17.0';
+import { state, me } from '../state.js?v=0.17.0';
+import { inr } from '../bill.js?v=0.17.0';
+import { renderReceipt } from '../receipt.js?v=0.17.0';
+import { logoDataUrl } from '../report.js?v=0.17.0';
 
 export const STATE_PILL = { Paid: 'green', 'Part paid': 'blue', Due: 'orange', Overdue: 'red', Cancelled: 'grey' };
 const today = () => new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);

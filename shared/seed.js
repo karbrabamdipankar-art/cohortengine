@@ -64,7 +64,7 @@ var CE_SEED_SETTINGS = {
   signatory_name: '', signatory_designation: 'Authorized Signatory',
   attendance_min_pct: '80', photos_min_per_day: '2', session_hours: '6',
   bill_prefix: 'BEG-BILL', bank_details: '', public_enquiry_enabled: 'no',
-    certificate_prefix: 'BEG-CERT', receipt_prefix: 'BEG-RCPT', grade_bands: 'A+:90, A:80, B:65, C:50, D:40', public_site_url: ''
+    certificate_prefix: 'BEG-CERT', receipt_prefix: 'BEG-RCPT', portal_enabled: 'no', grade_bands: 'A+:90, A:80, B:65, C:50, D:40', public_site_url: ''
 };
 
 /**

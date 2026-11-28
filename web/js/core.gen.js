@@ -18,7 +18,7 @@
  *   P.lock(fn) → fn()
  * Keep this file free of `?.` / `??` (older Apps Script parsers) and of platform globals.
  */
-var CE_VERSION = '0.16.0';
+var CE_VERSION = '0.17.0';
 
 /* ====================================================================== */
 /* Schema                                                                 */
@@ -89,6 +89,7 @@ var CE_SCHEMA = {
     'batch_id', 'centre_id', 'category', 'description', 'priority', 'is_anonymous', 'is_sensitive', 'status',
     'assigned_user_id', 'due_date', 'resolution', 'resolved_at', 'closed_at']),
   Notes: ce_withCommon(['id', 'entity', 'record_id', 'kind', 'text']),
+  PortalAttempts: ce_withCommon(['id', 'key', 'ok', 'at']),
   Expenses: ce_withCommon(['id', 'date', 'centre_id', 'batch_id', 'project_id', 'category', 'description', 'vendor', 'amount', 'status', 'source', 'trainer_id', 'period',
     'approved_by', 'approved_at', 'reject_reason', 'paid_on', 'mode', 'reference', 'bill_file_id']),
   StipendRules: ce_withCommon(['id', 'course_id', 'name', 'basis', 'rate', 'min_attendance_pct', 'require_bank', 'active', 'notes']),
@@ -262,7 +263,7 @@ var CE_SENSITIVE_RE = /harass|behaviour|abuse|sexual|misconduct/i;
 
 var CE_EDITABLE_SETTINGS = ['org_name', 'org_tagline', 'org_address', 'org_phone', 'org_email', 'org_website',
   'org_pan', 'org_gstin', 'signatory_name', 'signatory_designation', 'attendance_min_pct', 'photos_min_per_day', 'session_hours',
-  'bill_prefix', 'bank_details', 'public_enquiry_enabled', 'certificate_prefix', 'grade_bands', 'public_site_url', 'receipt_prefix'];
+  'bill_prefix', 'bank_details', 'public_enquiry_enabled', 'certificate_prefix', 'grade_bands', 'public_site_url', 'receipt_prefix', 'portal_enabled'];
 
 /* ====================================================================== */
 /* Helpers                                                                */
@@ -359,6 +360,7 @@ function ce_sessionUser(P, token) {
   if (!token) throw ce_err('session', 'Please sign in.');
   var s = P.sessions.get(token);
   if (!s) throw ce_err('session', 'Your session has expired. Please sign in again.');
+  if (s.portal) throw ce_err('session', 'Please sign in with your staff account.'); // a student portal session never becomes a staff user
   var user = ce_userByEmail(P, s.email);
   if (!user || !ce_true(user.active)) { P.sessions.remove(token); throw ce_err('session', 'Your account is no longer active.'); }
   user._picture = s.picture || '';
@@ -5311,6 +5313,152 @@ function ce_expCosting(P, user, p) {
 }
 
 /* ====================================================================== */
+/* 3d: Student portal — sign in with student ID or mobile + date of birth */
+/* Portal sessions carry { portal: true, student_id } and can only reach   */
+/* the portal.* actions; they never resolve to a staff user.              */
+/* ====================================================================== */
+var CE_PORTAL_MAX_FAILS = 5;
+
+function ce_portalEnabled(P) { return String(ce_settingsMap(P).portal_enabled || '').toLowerCase() === 'yes'; }
+
+function ce_portalLogin(P, p) {
+  if (!ce_portalEnabled(P)) throw ce_err('forbidden', 'The student portal is not open yet.');
+  var ident = String(p.id || '').trim().toUpperCase();
+  var digits = ident.replace(/\D/g, '');
+  var dob = String(p.dob || '').trim();
+  if (!ident || isNaN(ce_dateToUTC(dob))) throw ce_err('validation', 'Enter your student ID or mobile number, and your date of birth.');
+  var key = /^STU-/.test(ident) ? ident : digits.slice(-10);
+  var hourAgo = Date.parse(P.now()) - 3600000;
+  var fails = ce_live(P.store.all('PortalAttempts')).filter(function (a) { return a.key === key && !ce_true(a.ok) && Date.parse(a.at) > hourAgo; }).length;
+  if (fails >= CE_PORTAL_MAX_FAILS) throw ce_err('locked', 'Too many wrong tries. Please wait an hour, or ask your centre to check your date of birth.');
+  var match = ce_live(P.store.all('Students')).filter(function (s) {
+    var idOk = /^STU-/.test(ident) ? String(s.id).toUpperCase() === ident : (digits.length >= 10 && String(s.phone).replace(/\D/g, '').slice(-10) === digits.slice(-10));
+    return idOk && String(s.dob || '').slice(0, 10) === dob;
+  });
+  var row = { id: P.store.nextId('PLA'), key: key, ok: match.length === 1, at: P.now() };
+  var st = ce_stamp(P, 'portal'); Object.keys(st).forEach(function (k) { row[k] = st[k]; });
+  P.store.insert('PortalAttempts', row);
+  if (match.length !== 1) throw ce_err('auth', match.length > 1 ? 'More than one record matches. Sign in with your student ID instead.' : 'Those details do not match our records. Check your student ID / mobile number and date of birth.');
+  var s = match[0];
+  var token = P.sessions.create({ portal: true, student_id: s.id });
+  ce_audit(P, 'portal:' + s.id, 'login', 'students', s.id, 'Student portal sign-in');
+  return { token: token, name: s.name };
+}
+
+function ce_portalStudent(P, token) {
+  var sess = token ? P.sessions.get(token) : null;
+  if (!sess || !sess.portal) throw ce_err('session', 'Please sign in again.');
+  var s = ce_find(P, 'Students', sess.student_id);
+  if (!s || ce_true(s.is_deleted)) throw ce_err('session', 'Your record is no longer available. Please contact your centre.');
+  return s;
+}
+
+/** Everything the student may see about themselves. */
+function ce_portalHome(P, s) {
+  var today = ce_localToday(P);
+  var settings = ce_settingsMap(P);
+  var enrol = ce_live(P.store.all('BatchStudents')).filter(function (x) { return String(x.student_id) === String(s.id) && x.status !== 'removed'; });
+  var trainers = {};
+  ce_live(P.store.all('Trainers')).forEach(function (t) { trainers[t.id] = t; });
+  var batches = enrol.map(function (x) {
+    var b = ce_find(P, 'Batches', x.batch_id);
+    if (!b || b.status === 'Cancelled') return null;
+    var course = ce_find(P, 'Courses', b.course_id) || {}, centre = ce_find(P, 'Centres', b.centre_id) || {};
+    var sessions = ce_live(P.store.all('Sessions')).filter(function (se) { return String(se.batch_id) === String(b.id) && se.status !== 'Cancelled'; })
+      .sort(function (a, c) { return Number(a.day_no) - Number(c.day_no); });
+    var att = {};
+    ce_live(P.store.all('Attendance')).forEach(function (a) { if (String(a.batch_id) === String(b.id) && String(a.student_id) === String(s.id)) att[a.session_id] = a.status; });
+    var comp = ce_batchCompletion(P, b).students[s.id] || {};
+    var units = ce_json(course.units, []), covered = {};
+    ce_live(P.store.all('DailyReports')).forEach(function (r) { if (String(r.batch_id) === String(b.id)) ce_ids(r.units_covered).forEach(function (u) { covered[u] = true; }); });
+    var fin = ce_finalResults(P, b.id).results[s.id];
+    var t = trainers[b.lead_trainer_id] || {};
+    return {
+      id: b.id, code: b.code, course: course.name || '', centre: centre.name || '', venue: b.venue || centre.address || '', start_date: b.start_date, end_date: b.end_date,
+      start_time: b.start_time, end_time: b.end_time, status: b.status, enrol_status: x.status, trainer: t.name || '', trainer_phone: t.phone || '',
+      attendance: { present: comp.present || 0, days: comp.days || 0, pct: comp.pct === undefined ? null : comp.pct, min_pct: Number(course.min_attendance_pct || settings.attendance_min_pct || 0) },
+      timetable: sessions.map(function (se) { return { day_no: se.day_no, date: se.date, start: se.start_time || b.start_time, end: se.end_time || b.end_time, status: se.status, mark: att[se.id] || '' }; }),
+      units: units.map(function (u) { return { seq: u.seq, title: u.title, done: !!covered[String(u.seq)] }; }),
+      result: fin ? { name: fin.name, result: fin.result, grade: fin.grade, pct: fin.pct } : null
+    };
+  }).filter(Boolean).sort(function (a, c) { return String(c.start_date).localeCompare(String(a.start_date)); });
+  var bids = batches.map(function (b) { return b.id; });
+  var certs = ce_live(P.store.all('Certificates')).filter(function (c) { return String(c.student_id) === String(s.id) && c.status !== 'Revoked'; })
+    .map(function (c) { return { id: c.id, cert_no: c.cert_no, course: c.course_name, issued_on: c.issued_on, grade: c.grade, verify_code: c.verify_code }; });
+  var fees = ce_live(P.store.all('StudentFees')).filter(function (f) { return String(f.student_id) === String(s.id) && f.status !== 'cancelled'; }).map(function (f) {
+    var st = ce_feeStatus(P, f, today), b = ce_find(P, 'Batches', f.batch_id) || {};
+    return { batch: b.code, net: st.net, paid: st.paid - st.refunded, balance: st.balance, overdue: st.overdue, next_due_date: st.next_due_date, next_due_amount: st.next_due_amount, state: st.state,
+      receipts: ce_live(P.store.all('FeeReceipts')).filter(function (r) { return String(r.fee_id) === String(f.id) && r.status !== 'cancelled' && r.receipt_no; })
+        .map(function (r) { return { receipt_no: r.receipt_no, date: r.date, amount: r.amount, mode: r.mode, kind: r.kind }; }) };
+  });
+  var stipends = [];
+  var runs = {};
+  ce_live(P.store.all('StipendRuns')).forEach(function (r) { runs[r.id] = r; });
+  ce_live(P.store.all('StipendLines')).forEach(function (l) {
+    if (String(l.student_id) !== String(s.id) || !runs[l.run_id]) return;
+    stipends.push({ period: runs[l.run_id].period, amount: l.amount, status: l.status === 'Pending' || l.status === 'Approved' ? 'Processing' : l.status, paid_on: l.paid_on, reason: l.status === 'Not eligible' || l.status === 'Withheld' ? l.reason : '' });
+  });
+  stipends.sort(function (a, b) { return b.period.localeCompare(a.period); });
+  var messages = ce_live(P.store.all('Messages')).filter(function (m) { return (m.to_type === 'student' || m.to_type === 'guardian') && String(m.to_id) === String(s.id) && (m.channel === 'email' ? m.status === 'sent' : m.status !== 'prepared'); })
+    .sort(function (a, b) { return String(b.created_at).localeCompare(String(a.created_at)); }).slice(0, 30)
+    .map(function (m) { return { date: String(m.created_at).slice(0, 10), channel: m.channel, to_guardian: m.to_type === 'guardian', subject: m.subject, body: m.body }; });
+  var complaints = ce_live(P.store.all('Complaints')).filter(function (c) { return String(c.student_id) === String(s.id) && !ce_true(c.is_anonymous); })
+    .sort(function (a, b) { return String(b.created_at).localeCompare(String(a.created_at)); })
+    .map(function (c) { return { ticket_no: c.ticket_no, date: String(c.created_at).slice(0, 10), category: c.category, description: c.description, status: c.status, resolution: CE_COMPLAINT_STATUSES.indexOf(c.status) >= 3 ? c.resolution : '' }; });
+  var forms = {};
+  ce_live(P.store.all('FeedbackForms')).forEach(function (f) { forms[f.id] = f; });
+  var answered = {};
+  ce_live(P.store.all('FeedbackResponses')).forEach(function (r) { if (String(r.student_id) === String(s.id)) answered[r.link_id] = true; });
+  var feedback = ce_live(P.store.all('FeedbackLinks')).filter(function (l) { return bids.indexOf(String(l.batch_id)) !== -1 && l.status === 'open' && !(l.closes_on && l.closes_on < today); })
+    .map(function (l) { return { form: (forms[l.form_id] || {}).name || 'Feedback', code: l.code, answered: !!answered[l.id] }; });
+  return {
+    profile: { id: s.id, name: s.name, phone: s.phone, email: s.email || '', guardian_name: s.guardian_name || '', district: s.district || '', qualification: s.qualification || '',
+      ee_reg_no: s.ee_reg_no || '', bank: s.bank_account_masked ? (s.bank_name || 'Bank') + ' ' + s.bank_account_masked : '', ifsc: s.ifsc || '' },
+    org: { name: settings.org_name, phone: settings.org_phone, email: settings.org_email },
+    batches: batches, certificates: certs, fees: fees, stipends: stipends, messages: messages, complaints: complaints, feedback: feedback,
+    complaint_categories: ce_live(P.store.all('Lists')).filter(function (x) { return x.list_name === 'complaint_category' && ce_true(x.active); }).map(function (x) { return x.value; })
+  };
+}
+
+/** p: { batch_id, category, description } — complaints raised from the portal. */
+function ce_portalComplaint(P, s, p) {
+  var desc = String(p.description || '').trim();
+  if (desc.length < 10) throw ce_err('validation', 'Please describe the problem (at least a sentence).');
+  var b = p.batch_id ? ce_find(P, 'Batches', p.batch_id) : null;
+  if (b && !ce_live(P.store.all('BatchStudents')).some(function (x) { return String(x.batch_id) === String(b.id) && String(x.student_id) === String(s.id); })) throw ce_err('validation', 'Choose one of your batches.');
+  var open = ce_live(P.store.all('Complaints')).filter(function (c) { return String(c.student_id) === String(s.id) && ['Resolved', 'Closed'].indexOf(c.status) === -1; }).length;
+  if (open >= 5) throw ce_err('validation', 'You already have 5 open complaints. Please wait for them to be answered, or call the centre.');
+  var category = String(p.category || 'Other');
+  var row = { id: P.store.nextId('CMP'), complainant_type: 'Student', complainant_name: s.name, complainant_phone: s.phone, student_id: s.id, batch_id: b ? b.id : '',
+    centre_id: b ? b.centre_id : s.centre_id, category: category, description: desc.slice(0, 3000), priority: 'Normal', is_anonymous: false, is_sensitive: CE_SENSITIVE_RE.test(category),
+    status: 'Open', assigned_user_id: '', due_date: ce_utcToDate(ce_dateToUTC(ce_localToday(P)) + (CE_COMPLAINT_SLA_DAYS.Normal || 7) * 86400000), resolution: '', resolved_at: '', closed_at: '' };
+  CE_HOOKS.complaints.beforeInsert(P, { email: 'portal:' + s.id }, row);
+  var st = ce_stamp(P, 'portal:' + s.id); Object.keys(st).forEach(function (k) { row[k] = st[k]; });
+  P.store.insert('Complaints', row);
+  ce_audit(P, 'portal:' + s.id, 'create', 'complaints', row.id, 'Complaint ' + row.ticket_no + ' raised from the student portal');
+  return { ticket_no: row.ticket_no };
+}
+
+function ce_portalRoute(P, req) {
+  var a = req.action, p = req.payload || {};
+  if (a === 'portal.config') return { open: ce_portalEnabled(P), org: ce_settingsMap(P).org_name };
+  if (a === 'portal.login') return P.lock(function () { return ce_portalLogin(P, p); });
+  if (!ce_portalEnabled(P)) throw ce_err('forbidden', 'The student portal is closed.');
+  var s = ce_portalStudent(P, req.token);
+  switch (a) {
+    case 'portal.home': return ce_portalHome(P, s);
+    case 'portal.certificate': {
+      var c = ce_find(P, 'Certificates', p.certificate_id);
+      if (!c || String(c.student_id) !== String(s.id) || c.status === 'Revoked') throw ce_err('not_found', 'Certificate not found.');
+      return ce_certRender(P, c, p.site_url);
+    }
+    case 'portal.complaint': return P.lock(function () { return ce_portalComplaint(P, s, p); });
+    case 'portal.logout': P.sessions.remove(req.token); return true;
+    default: throw ce_err('bad_request', 'Unknown action.');
+  }
+}
+
+/* ====================================================================== */
 /* Router                                                                 */
 /* ====================================================================== */
 function ce_route(P, req) {
@@ -5320,6 +5468,7 @@ function ce_route(P, req) {
   if (a === 'auth.login') return ce_login(P, p);
   if (a === 'public.enquiry') return P.lock(function () { return ce_publicEnquiry(P, p); });
   if (a === 'public.verify') return ce_publicVerify(P, p);
+  if (String(a).indexOf('portal.') === 0) return ce_portalRoute(P, req);
   if (a === 'public.bookSlots') return ce_publicBookSlots(P, p);
   if (a === 'public.book') return P.lock(function () { return ce_publicBook(P, p); });
   if (a === 'public.feedbackForm') return ce_publicFeedbackForm(P, p);
@@ -5531,7 +5680,7 @@ var CE_SEED_SETTINGS = {
   signatory_name: '', signatory_designation: 'Authorized Signatory',
   attendance_min_pct: '80', photos_min_per_day: '2', session_hours: '6',
   bill_prefix: 'BEG-BILL', bank_details: '', public_enquiry_enabled: 'no',
-    certificate_prefix: 'BEG-CERT', receipt_prefix: 'BEG-RCPT', grade_bands: 'A+:90, A:80, B:65, C:50, D:40', public_site_url: ''
+    certificate_prefix: 'BEG-CERT', receipt_prefix: 'BEG-RCPT', portal_enabled: 'no', grade_bands: 'A+:90, A:80, B:65, C:50, D:40', public_site_url: ''
 };
 
 /**

@@ -483,3 +483,29 @@ td.due-over, .due-over { color: #c21b16; font-weight: 600; }
 .cal-agt { color: var(--text-3, #828b95); min-width: 88px; font-size: 12px; }
 tr.hl td { background: #fff8e1; }
 @media (max-width: 900px) { .cal-week { grid-template-columns: 1fr; } .cal-cell { min-height: 70px; } .cal-ev .cal-ti { display: none; } .cal-ag { grid-template-columns: 1fr; } }
+
+/* 3d: student portal */
+.portal-body { min-height: 100vh; }
+.portal-top { display: flex; align-items: center; gap: 10px; padding: 10px 14px; background: rgba(255,255,255,.96); box-shadow: 0 1px 6px rgba(0,0,0,.12); position: sticky; top: 0; z-index: 5; }
+.portal-logo { width: 38px; height: 38px; object-fit: contain; }
+.portal-sub { font-size: 12px; color: var(--text-3, #828b95); }
+.portal-tabs { display: flex; gap: 6px; overflow-x: auto; padding: 10px 14px; scrollbar-width: none; }
+.portal-tabs button { flex: none; border: 1px solid rgba(255,255,255,.4); background: rgba(255,255,255,.12); color: #fff; border-radius: 99px; padding: 7px 14px; font: inherit; font-size: 13px; cursor: pointer; }
+.portal-tabs button.active { background: #fff; color: var(--blue, #2066b0); font-weight: 600; }
+.portal-main { max-width: 760px; margin: 0 auto; padding: 0 12px 30px; }
+.portal-card { margin-bottom: 12px; }
+.portal-h { font-size: 16px; font-weight: 700; margin-bottom: 4px; }
+.portal-kv { display: grid; gap: 6px; margin: 12px 0; }
+.portal-kv div { display: flex; gap: 10px; font-size: 14px; }
+.portal-kv span:first-child { color: var(--text-3, #828b95); min-width: 110px; }
+.portal-stat { display: flex; align-items: baseline; gap: 10px; padding: 10px 12px; border-radius: 10px; background: #e5f7d6; }
+.portal-stat b { font-size: 24px; color: #2c6b06; }
+.portal-stat.bad { background: #ffe3e2; }
+.portal-stat.bad b { color: #c21b16; }
+.portal-units { list-style: none; padding: 0; margin: 8px 0 0; font-size: 13px; columns: 2; }
+.portal-units li { padding: 2px 0; color: var(--text-3, #828b95); break-inside: avoid; }
+.portal-units li.done { color: var(--text, #1f2a37); }
+.portal-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid #f1f4f6; flex-wrap: wrap; }
+.portal-row:last-child { border-bottom: 0; }
+.portal-foot { text-align: center; color: rgba(255,255,255,.8); font-size: 12px; margin-top: 18px; }
+@media (max-width: 520px) { .portal-units { columns: 1; } }
