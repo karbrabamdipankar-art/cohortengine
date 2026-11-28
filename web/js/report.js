@@ -129,7 +129,10 @@ export function renderReport(d, opts = {}) {
   sections.push(sec('Drop-outs, absentees & follow-up', table(['Name', 'Last day', 'Reason', 'Follow-up attempts'], drops.map((p) => `<tr><td>${esc(p.name)}</td><td>${p.left_on ? dt(p.left_on) : ''}</td><td>${esc(p.dropout_reason)}</td><td>${p.followups.map((f) => `${dt(f.date)} · ${esc(f.mode)}: ${esc(f.outcome)}`).join('<br>') || '—'}</td></tr>`)) +
     (flagged.length ? `<p class="sub">Follow-ups with continuing participants</p>` + table(['Name', 'Follow-ups'], flagged.map((p) => `<tr><td>${esc(p.name)}</td><td>${p.followups.map((f) => `${dt(f.date)} · ${esc(f.mode)}: ${esc(f.outcome)}`).join('<br>')}</td></tr>`)) : '')));
 
-  sections.push(sec('Participant feedback', d.notes.feedback_summary ? `<p>${nl(d.notes.feedback_summary)}</p>` : '<p class="muted">No feedback summary recorded.</p>'));
+  const fbBlocks = (d.feedback || []).filter((f) => f.responses).map((f) => `<p><b>${esc(f.form)}</b>: ${f.responses} of ${s.enrolled} participant(s) answered${f.score !== null ? `; average rating <b>${f.score.toFixed(1)} / 5</b>` : ''}.</p>` +
+    table(['Question', 'Result'], f.questions.filter((q) => q.type !== 'text').map((q) => `<tr><td>${esc(q.text)}</td><td>${q.type === 'rating' ? (q.avg === null ? '—' : q.avg.toFixed(1) + ' / 5') : q.type === 'yesno' ? (q.yes + q.no ? Math.round(q.yes * 100 / (q.yes + q.no)) + '% yes (' + q.yes + ' of ' + (q.yes + q.no) + ')' : '—') : q.options.map((o) => esc(o.label) + ': ' + o.count).join(', ')}</td></tr>`), 'small') +
+    f.questions.filter((q) => q.type === 'text' && q.texts.length).map((q) => `<p class="muted" style="margin-bottom:2px">${esc(q.text)}</p><ul>${q.texts.slice(0, 8).map((t) => `<li>${esc(t)}</li>`).join('')}</ul>`).join('')).join('');
+  sections.push(sec('Participant feedback', (fbBlocks || '') + (d.notes.feedback_summary ? `<p>${nl(d.notes.feedback_summary)}</p>` : '') || '<p class="muted">No feedback collected.</p>'));
   const cmp = d.complaints || [];
   sections.push(sec('Complaints & grievances',
     (cmp.length ? table(['Ticket', 'Date', 'Category', 'Status', 'Resolution'], cmp.map((c) => `<tr><td>${esc(c.ticket_no)}</td><td>${dt(c.date)}</td><td>${esc(c.category)}</td><td>${esc(c.status)}</td><td>${esc(c.resolution)}${c.resolved_at ? `<br><span class="muted">${dtm(c.resolved_at)}</span>` : ''}</td></tr>`)) : '') +

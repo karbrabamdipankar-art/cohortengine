@@ -1,10 +1,10 @@
 // Tasks: my tasks / assigned by me / all, deadline board, status board, checklist and comments.
-import { h, clear, pill, fmtDate, toast, confirmDialog, spinner, emptyState } from '../ui.js?v=0.10.0';
-import { icon } from '../icons.js?v=0.10.0';
-import { api } from '../api.js?v=0.10.0';
-import { state, can, me, centreCode, centreOptions } from '../state.js?v=0.10.0';
-import { setTopTabs, refreshBadges } from '../shell.js?v=0.10.0';
-import { recordPanel, kanban, dueBucket, DUE_COLUMNS, istToday, userDirectory } from '../workspace.js?v=0.10.0';
+import { h, clear, pill, fmtDate, toast, confirmDialog, spinner, emptyState } from '../ui.js?v=0.11.0';
+import { icon } from '../icons.js?v=0.11.0';
+import { api } from '../api.js?v=0.11.0';
+import { state, can, me, centreCode, centreOptions } from '../state.js?v=0.11.0';
+import { setTopTabs, refreshBadges } from '../shell.js?v=0.11.0';
+import { recordPanel, kanban, dueBucket, DUE_COLUMNS, istToday, userDirectory } from '../workspace.js?v=0.11.0';
 
 export const MODULE = 'tasks';
 const STATUS_COLORS = { 'To do': '#39a8ef', 'In progress': '#ffa900', Done: '#29ad49', Cancelled: '#a8adb4' };

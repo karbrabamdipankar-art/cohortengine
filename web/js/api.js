@@ -21,7 +21,7 @@ export async function call(action, payload = {}) {
   let res;
   try {
     if (DEMO) {
-      mock = mock || (await import('./mock.js?v=0.10.0'));
+      mock = mock || (await import('./mock.js?v=0.11.0'));
       res = await mock.handle(JSON.parse(JSON.stringify(req)));
     } else {
       // text/plain body = "simple" request, so no CORS preflight against Apps Script.
@@ -127,10 +127,14 @@ export const api = {
   certDownload: (certificate_id) => call('cert.download', { certificate_id }),
   certRevoke: (certificate_id, reason) => call('cert.revoke', { certificate_id, reason }),
   certList: (payload = {}) => call('cert.list', payload),
-  msgPreview: (payload) => call('msg.preview', payload),
-  msgSend: (payload) => call('msg.send', payload),
+  msgPreview: (payload) => call('msg.preview', { site_url: siteUrl(), ...payload }),
+  msgSend: (payload) => call('msg.send', { site_url: siteUrl(), ...payload }),
   msgMark: (message_id, status) => call('msg.mark', { message_id, status }),
   msgLog: (payload = {}) => call('msg.log', payload),
   annList: () => call('ann.list'),
-  annRead: (id) => call('ann.read', { id })
+  annRead: (id) => call('ann.read', { id }),
+  fbBatch: (batch_id) => call('fb.batch', { batch_id, site_url: siteUrl() }),
+  fbLink: (payload) => call('fb.link', { site_url: siteUrl(), ...payload }),
+  fbClose: (link_id, open) => call('fb.close', { link_id, open, site_url: siteUrl() }),
+  fbOverview: (payload) => call('fb.overview', payload)
 };

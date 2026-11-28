@@ -428,7 +428,7 @@ ok(call(A, 'entity.save', { entity: 'courses', record: { id: mini.id, certificat
 
 // ---------- 2b: messages, templates, staff inbox ----------
 const tpls = call(A, 'entity.list', { entity: 'templates' }).data;
-ok(tpls.length === 9 && ce_seed(P, { adminEmail: 'boss@x.com' }).length === 0, '9 starter templates, seed idempotent');
+ok(tpls.length === 10 && ce_seed(P, { adminEmail: 'boss@x.com' }).length === 0, '10 starter templates, seed idempotent');
 const welcome = tpls.find((t) => t.name === 'Welcome to the batch');
 const aud1 = { type: 'batch', batch_id: b1.data.id, who: 'students' };
 let pv1 = call(M, 'msg.preview', { channel: 'whatsapp', template_id: welcome.id, audience: aud1 }).data;
@@ -511,6 +511,41 @@ run = call(A, 'alerts.run', {}).data;
 const endTask = P.tables.Tasks.find((t) => /closing checklist/.test(t.title) && t.related_id === ba.id);
 ok(run.fired.some((f) => f.rule === 'batch_ending') && endTask && JSON.parse(endTask.checklist).length === 7, 'batch-ending checklist after widening the window to 30 days');
 ok(call(A, 'alerts.info').data.log.length === 8 && call(A, 'alerts.info').data.last_result === '1 new alert(s)', 'alert log and last run recorded');
+
+// ---------- 2d: feedback ----------
+const ffs = call(A, 'entity.list', { entity: 'feedbackforms' }).data;
+const eoc = ffs.find((f) => f.kind === 'End-of-course');
+ok(ffs.length === 2 && JSON.parse(eoc.questions).length === 10, 'two starter feedback forms');
+ok(/two choices/.test(call(A, 'entity.save', { entity: 'feedbackforms', record: { name: 'Bad', questions: JSON.stringify([{ text: 'Pick', type: 'choice', options: 'Only' }]) } }).error.message), 'choice needs two options');
+const cf = call(A, 'entity.save', { entity: 'feedbackforms', record: { name: 'Custom', kind: 'Trainer', questions: JSON.stringify([{ text: 'Rate', type: 'rating', required: 'yes' }, { text: 'Rate', type: 'rating' }]) } }).data;
+ok(new Set(JSON.parse(cf.questions).map((q) => q.id)).size === 2, 'questions get unique ids');
+ok(call(TA, 'fb.link', { batch_id: ba.id, form_id: eoc.id }).error.code === 'forbidden', 'trainer cannot create feedback links');
+let fb = call(M, 'fb.link', { batch_id: ba.id, form_id: eoc.id, site_url: 'https://other.example/' }).data;
+const lnk = fb.links[0];
+ok(/^[A-Z2-9]{8}$/.test(lnk.code) && lnk.url === 'https://example.org/app/feedback.html?c=' + lnk.code && lnk.respondents.length === 2, 'link created with public URL and respondent list');
+ok(call(M, 'fb.link', { batch_id: ba.id, form_id: eoc.id }).data.links.length === 1, 'same form again reuses the link');
+const pf = call(null, 'public.feedbackForm', { code: lnk.code.toLowerCase() }).data;
+ok(pf.open && pf.form.questions.length === 10 && pf.batch.code === ba.code && !('students' in pf), 'public form loads without sign-in');
+ok(call(null, 'public.feedbackForm', { code: 'ZZZZZZZZ' }).error.code === 'not_found', 'unknown code rejected');
+const good = { content: 5, explain: 4, punctual: 5, practice: 4, venue: 3, confident: 'yes', recommend: 'yes', best: 'Mock interviews' };
+ok(/not registered/.test(call(null, 'public.feedbackSubmit', { code: lnk.code, phone: '9000000000', answers: good }).error.message), 'unknown phone rejected');
+ok(/Please answer/.test(call(null, 'public.feedbackSubmit', { code: lnk.code, phone: '9811100001', answers: { content: 5 } }).error.message), 'required questions enforced');
+ok(/1 to 5/.test(call(null, 'public.feedbackSubmit', { code: lnk.code, phone: '9811100001', answers: { ...good, venue: 7 } }).error.message), 'rating range enforced');
+ok(call(null, 'public.feedbackSubmit', { code: lnk.code, phone: '+91 98111 00001', answers: good }).data.updated === false, 'student 1 answers');
+ok(call(null, 'public.feedbackSubmit', { code: lnk.code, phone: '9811100001', answers: { ...good, venue: 5 } }).data.updated === true, 'resubmission replaces');
+call(null, 'public.feedbackSubmit', { code: lnk.code, phone: '9811100002', answers: { ...good, content: 3, recommend: 'no', best: '' } });
+call(null, 'public.feedbackSubmit', { code: lnk.code, phone: '9811100002', answers: good, website: 'spam' });
+fb = call(M, 'fb.batch', { batch_id: ba.id }).data;
+const sm = fb.links[0].summary, qContent = sm.questions.find((q) => q.id === 'content'), qRec = sm.questions.find((q) => q.id === 'recommend');
+ok(sm.responses === 2 && qContent.avg === 4 && qContent.dist[4] === 1 && qRec.yes === 1 && qRec.no === 1 && sm.questions.find((q) => q.id === 'best').texts.length === 1, 'summary: averages, distribution, yes/no, comments');
+ok(fb.links[0].respondents.every((r) => r.submitted_at), 'both students marked as responded');
+ok(call(TA, 'fb.batch', { batch_id: ba.id }).ok && call(TB, 'fb.batch', { batch_id: ba.id }).error.code === 'not_found', 'trainer sees own batch feedback only');
+const fov = call(A, 'fb.overview', { by: 'trainer' }).data;
+ok(fov.length === 1 && fov[0].label === trA.name && fov[0].responses === 2 && fov[0].yes_pct === 75, 'overview by trainer');
+ok(call(A, 'report.data', { batch_id: ba.id }).data.feedback[0].responses === 2, 'Final Report gets the feedback summary');
+ok(call(M, 'msg.preview', { channel: 'whatsapp', body: 'Please answer {feedback_link}', audience: { type: 'batch', batch_id: ba.id } }).data.items[0].body.includes('feedback.html?c=' + lnk.code), '{feedback_link} placeholder');
+call(M, 'fb.close', { link_id: lnk.id });
+ok(call(null, 'public.feedbackSubmit', { code: lnk.code, phone: '9811100001', answers: good }).error.code === 'closed', 'closed link refuses answers');
 
 // Regression: Phase 0 rules still hold
 ok(/own account/.test(call(A, 'entity.setActive', { entity: 'users', id: meta.me.id, active: false }).error.message), 'cannot deactivate self');

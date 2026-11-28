@@ -88,8 +88,28 @@ var CE_SEED_TEMPLATES = [
     'Dear {first_name}, congratulations! Your certificate {cert_no} for {course} is ready. Anyone can check it at {verify_url}\n- {org_name}'],
   ['Enquiry follow-up', 'Enquiry', 'Any', 'About your enquiry',
     'Dear {first_name}, thank you for your interest in training with {org_name}. We would like to tell you about our upcoming free courses. Please call us at {org_phone}.'],
+  ['Feedback request', 'Feedback', 'Any', 'Tell us about your training',
+    'Dear {first_name}, thank you for attending {course} ({batch_code}). Please tell us what you thought — it takes 2 minutes: {feedback_link}\n- {org_name}'],
   ['Complaint update', 'Complaint', 'Any', 'Update on your complaint',
     'Dear {first_name}, this is an update on the complaint you raised with {org_name}. Please contact us at {org_phone} for details.']
+];
+var CE_SEED_FEEDBACK_FORMS = [
+  { name: 'End-of-course feedback', kind: 'End-of-course', intro: 'Your answers help us improve the training. Please be honest.', questions: [
+    { id: 'content', text: 'How useful was the course content for finding a job?', type: 'rating', required: 'yes' },
+    { id: 'explain', text: 'How well did the trainer explain things?', type: 'rating', required: 'yes' },
+    { id: 'punctual', text: 'Did the trainer come on time and complete the classes?', type: 'rating', required: 'yes' },
+    { id: 'practice', text: 'How useful were the practical activities (mock interviews, CV writing, role plays)?', type: 'rating', required: 'yes' },
+    { id: 'venue', text: 'How was the venue (seating, light, fans, toilets, drinking water)?', type: 'rating', required: 'yes' },
+    { id: 'kit', text: 'How useful was the training kit you received?', type: 'rating', required: 'no' },
+    { id: 'confident', text: 'Do you feel more confident to apply for jobs now?', type: 'yesno', required: 'yes' },
+    { id: 'recommend', text: 'Would you recommend this training to a friend?', type: 'yesno', required: 'yes' },
+    { id: 'best', text: 'What did you find most useful?', type: 'text', required: 'no' },
+    { id: 'improve', text: 'What should we improve?', type: 'text', required: 'no' }] },
+  { name: 'Mid-course check-in', kind: 'Mid-course', intro: 'A quick check halfway through the course.', questions: [
+    { id: 'pace', text: 'How is the pace of the classes?', type: 'choice', options: 'Too slow, Just right, Too fast', required: 'yes' },
+    { id: 'understand', text: 'How well are you understanding the lessons?', type: 'rating', required: 'yes' },
+    { id: 'support', text: 'Does the trainer help when you have doubts?', type: 'rating', required: 'yes' },
+    { id: 'problem', text: 'Is anything making it hard for you to attend or learn?', type: 'text', required: 'no' }] }
 ];
 function ce_seed(P, opts) {
   opts = opts || {};
@@ -108,6 +128,13 @@ function ce_seed(P, opts) {
     return withStamp({ id: P.store.nextId('TPL'), name: t[0], purpose: t[1], channel: t[2], subject: t[3], body: t[4], active: true });
   });
   if (trows.length) { P.store.insertMany('MessageTemplates', trows); added.push(trows.length + ' message templates'); }
+
+  // Feedback forms: add starter forms whose name is missing.
+  var fnames = ce_live(P.store.all('FeedbackForms')).map(function (f) { return f.name; });
+  var frows = CE_SEED_FEEDBACK_FORMS.filter(function (f) { return fnames.indexOf(f.name) === -1; }).map(function (f) {
+    return withStamp({ id: P.store.nextId('FBF'), name: f.name, kind: f.kind, intro: f.intro, questions: JSON.stringify(f.questions), active: true });
+  });
+  if (frows.length) { P.store.insertMany('FeedbackForms', frows); added.push(frows.length + ' feedback forms'); }
 
   // Lists: add any list that does not exist yet.
   var lists = ce_live(P.store.all('Lists'));

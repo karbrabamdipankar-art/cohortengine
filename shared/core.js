@@ -17,7 +17,7 @@
  *   P.lock(fn) → fn()
  * Keep this file free of `?.` / `??` (older Apps Script parsers) and of platform globals.
  */
-var CE_VERSION = '0.10.0';
+var CE_VERSION = '0.11.0';
 
 /* ====================================================================== */
 /* Schema                                                                 */
@@ -88,6 +88,9 @@ var CE_SCHEMA = {
     'batch_id', 'centre_id', 'category', 'description', 'priority', 'is_anonymous', 'is_sensitive', 'status',
     'assigned_user_id', 'due_date', 'resolution', 'resolved_at', 'closed_at']),
   Notes: ce_withCommon(['id', 'entity', 'record_id', 'kind', 'text']),
+  FeedbackForms: ce_withCommon(['id', 'name', 'kind', 'intro', 'questions', 'active']),
+  FeedbackLinks: ce_withCommon(['id', 'form_id', 'batch_id', 'code', 'status', 'opens_on', 'closes_on', 'anonymous']),
+  FeedbackResponses: ce_withCommon(['id', 'link_id', 'form_id', 'batch_id', 'student_id', 'trainer_id', 'answers', 'submitted_at']),
   AlertRules: ce_withCommon(['id', 'key', 'active', 'params', 'last_run_at']),
   AlertLog: ce_withCommon(['id', 'rule_key', 'dedupe_key', 'target_type', 'target_id', 'summary', 'task_id', 'message_ids', 'emailed_to', 'fired_at']),
   MessageTemplates: ce_withCommon(['id', 'name', 'purpose', 'channel', 'subject', 'body', 'active']),
@@ -214,6 +217,7 @@ var CE_ENTITIES = {
     scope: [{ field: 'centre_pref_id', userField: 'centre_ids' }]
   },
   tasks: { tab: 'Tasks', module: 'tasks', prefix: 'TSK', required: ['title'] },
+  feedbackforms: { tab: 'FeedbackForms', module: 'feedback', prefix: 'FBF', required: ['name'], hasActive: true },
   templates: { tab: 'MessageTemplates', module: 'messaging', prefix: 'TPL', required: ['name', 'body'], hasActive: true },
   announcements: { tab: 'Announcements', module: 'messaging', prefix: 'ANN', required: ['title', 'body'] },
   assessments: {
@@ -1817,6 +1821,7 @@ function ce_reportData(P, user, p) {
   ce_live(P.store.all('Bills')).forEach(function (x) { if (CE_ACTIVE_BILL.indexOf(x.status) !== -1) activeBills[x.id] = x; });
   data.billing = ce_live(P.store.all('BillLines')).filter(function (l) { return String(l.batch_id) === String(b.id) && activeBills[l.bill_id]; })
     .map(function (l) { var x = activeBills[l.bill_id]; return { bill_no: x.bill_no, bill_date: x.bill_date, description: l.description, amount: l.amount, submitted_on: x.submitted_on }; });
+  data.feedback = ce_fbForReport(P, b.id);
   data.summary = ce_reportSummary(data);
   data.checks = ce_reportChecks(data);
   data.can_file = ce_can(P, user, 'reports', 'export');
@@ -3277,7 +3282,7 @@ function ce_msgRecipients(P, user, aud) {
 }
 
 /** Values for {placeholders}. */
-function ce_msgVars(P, r, extra) {
+function ce_msgVars(P, r, extra, siteUrl) {
   var s = ce_settingsMap(P);
   var v = {
     name: r.name || '', first_name: String(r.name || '').split(' ')[0], phone: r.phone || '',
@@ -3300,9 +3305,12 @@ function ce_msgVars(P, r, extra) {
     v.batch_code = b.code; v.course = course.name || ''; v.centre = centre.name || ''; v.centre_address = centre.address || centre.name || '';
     v.venue = b.venue || centre.name || ''; v.start_date = ce_fmtDay(b.start_date); v.end_date = ce_fmtDay(b.end_date);
     v.start_time = b.start_time || ''; v.end_time = b.end_time || ''; v.next_class_date = next ? ce_fmtDay(next.date) : '';
+    var fbl = ce_live(P.store.all('FeedbackLinks')).filter(function (l) { return String(l.batch_id) === String(b.id) && l.status === 'open'; })
+      .sort(function (a, c) { return String(c.created_at).localeCompare(String(a.created_at)); })[0];
+    if (fbl) v.feedback_link = ce_fbLinkUrl(P, fbl.code, siteUrl);
     if (r.student) {
       var cert = ce_live(P.store.all('Certificates')).filter(function (c) { return String(c.batch_id) === String(b.id) && String(c.student_id) === String(r.student.id) && c.status !== 'Revoked'; })[0];
-      if (cert) { v.cert_no = cert.cert_no; v.grade = cert.grade; v.verify_url = (s.public_site_url || '') + 'verify.html?c=' + cert.verify_code; }
+      if (cert) { v.cert_no = cert.cert_no; v.grade = cert.grade; v.verify_url = ce_fbLinkUrl(P, '', siteUrl).replace('feedback.html?c=', 'verify.html?c=' + cert.verify_code); }
       var fin = ce_finalResults(P, b.id).results[r.student.id];
       if (fin) { v.result = fin.result; if (!v.grade) v.grade = fin.grade; v.score = fin.pct === null ? '' : fin.pct + '%'; }
     }
@@ -3336,7 +3344,7 @@ function ce_msgBuild(P, user, p) {
     if (!addr || (channel === 'email' && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(addr))) { skipped.push({ name: r.name, to_type: r.to_type, reason: channel === 'whatsapp' ? 'No valid mobile number' : 'No email address' }); return; }
     if (seen[addr]) { skipped.push({ name: r.name, to_type: r.to_type, reason: 'Same ' + (channel === 'whatsapp' ? 'number' : 'email') + ' as ' + seen[addr] }); return; }
     seen[addr] = r.name;
-    var vars = ce_msgVars(P, r, p.vars);
+    var vars = ce_msgVars(P, r, p.vars, p.site_url);
     var b = ce_msgRender(body, vars), sj = ce_msgRender(subject, vars);
     items.push({ to_type: r.to_type, to_id: r.to_id, name: r.name, address: addr, subject: sj.text, body: b.text,
       missing: b.missing.concat(sj.missing.filter(function (k) { return b.missing.indexOf(k) === -1; })), batch_id: r.batch ? r.batch.id : (p.audience && p.audience.batch_id) || '' });
@@ -3746,6 +3754,239 @@ function ce_alertsRun(P, opts) {
 }
 
 /* ====================================================================== */
+/* 2d: Feedback forms, per-batch links, public answers, summaries         */
+/* ====================================================================== */
+var CE_FB_TYPES = ['rating', 'yesno', 'choice', 'text'];
+var CE_FB_KINDS = ['End-of-course', 'Mid-course', 'Trainer', 'Facility', 'Other'];
+
+function ce_fbQuestions(v) {
+  var q = ce_json(v, []);
+  return Array.isArray(q) ? q : [];
+}
+
+CE_HOOKS.feedbackforms = {
+  validate: function (P, user, merged, current, isNew, data) {
+    var kind = merged.kind || 'Other';
+    if (CE_FB_KINDS.indexOf(kind) === -1) throw ce_err('validation', 'Unknown form type.');
+    data.kind = kind;
+    var qs = ce_fbQuestions(merged.questions);
+    if (!qs.length) throw ce_err('validation', 'Add at least one question.');
+    if (qs.length > 40) throw ce_err('validation', 'At most 40 questions.');
+    var used = {};
+    qs = qs.map(function (q, i) {
+      var text = String(q.text || '').trim();
+      if (!text) throw ce_err('validation', 'Question ' + (i + 1) + ' has no text.');
+      var type = CE_FB_TYPES.indexOf(q.type) !== -1 ? q.type : 'rating';
+      var opts = type === 'choice' ? String(q.options || '').split(',').map(function (o) { return o.trim(); }).filter(Boolean) : [];
+      if (type === 'choice' && opts.length < 2) throw ce_err('validation', '"' + text + '" needs at least two choices, separated by commas.');
+      var id = String(q.id || '').trim();
+      if (!id || used[id]) id = 'q' + String(P.uuid()).replace(/[^0-9a-z]/gi, '').slice(0, 8);
+      used[id] = true;
+      return { id: id, text: text.slice(0, 300), type: type, options: opts.join(', '), required: q.required === true || q.required === 'yes' || q.required === 'true' ? 'yes' : 'no' };
+    });
+    data.questions = JSON.stringify(qs);
+    if (isNew && merged.active === undefined) data.active = true;
+  }
+};
+
+/** Aggregates answers. Returns { responses, score (avg of all ratings, 1–5), questions: [{ id, text, type, avg, count, dist, yes, no, options, texts }] } */
+function ce_fbSummarise(questions, responses, textLimit) {
+  var all = [];
+  var out = questions.map(function (q) {
+    var s = { id: q.id, text: q.text, type: q.type, count: 0 };
+    var vals = responses.map(function (r) { return r._answers[q.id]; }).filter(function (v) { return v !== undefined && v !== null && String(v).trim() !== ''; });
+    s.count = vals.length;
+    if (q.type === 'rating') {
+      var nums = vals.map(Number).filter(function (n) { return n >= 1 && n <= 5; });
+      s.dist = [1, 2, 3, 4, 5].map(function (k) { return nums.filter(function (n) { return n === k; }).length; });
+      s.avg = nums.length ? Math.round(nums.reduce(function (a, b) { return a + b; }, 0) * 10 / nums.length) / 10 : null;
+      all = all.concat(nums);
+    } else if (q.type === 'yesno') {
+      s.yes = vals.filter(function (v) { return v === 'yes'; }).length; s.no = vals.filter(function (v) { return v === 'no'; }).length;
+    } else if (q.type === 'choice') {
+      s.options = String(q.options || '').split(',').map(function (o) { return o.trim(); }).filter(Boolean).map(function (o) { return { label: o, count: vals.filter(function (v) { return v === o; }).length }; });
+    } else {
+      s.texts = vals.map(String).slice(-(textLimit || 300)).reverse();
+    }
+    return s;
+  });
+  return { responses: responses.length, score: all.length ? Math.round(all.reduce(function (a, b) { return a + b; }, 0) * 10 / all.length) / 10 : null, questions: out };
+}
+
+function ce_fbResponses(P, linkId) {
+  return ce_live(P.store.all('FeedbackResponses')).filter(function (r) { return String(r.link_id) === String(linkId); })
+    .map(function (r) { var c = ce_clean(r); c._answers = ce_json(r.answers, {}); return c; });
+}
+
+function ce_fbLinkUrl(P, code, siteUrl) {
+  var base = String(ce_settingsMap(P).public_site_url || siteUrl || '');
+  if (base && !/\/$/.test(base)) base += '/';
+  return base + 'feedback.html?c=' + code;
+}
+
+function ce_fbBatch(P, user, p) {
+  ce_require(P, user, 'feedback', 'view');
+  var b = ce_batchFor(P, user, p.batch_id, 'view');
+  var enrolled = ce_live(P.store.all('BatchStudents')).filter(function (x) { return String(x.batch_id) === String(b.id) && ['removed'].indexOf(x.status) === -1; });
+  var names = {};
+  ce_live(P.store.all('Students')).forEach(function (s) { names[s.id] = s.name; });
+  var forms = ce_live(P.store.all('FeedbackForms'));
+  var links = ce_live(P.store.all('FeedbackLinks')).filter(function (l) { return String(l.batch_id) === String(b.id); }).map(function (l) {
+    var f = forms.filter(function (x) { return x.id === l.form_id; })[0] || {};
+    var resp = ce_fbResponses(P, l.id);
+    var r = ce_clean(l);
+    r.form_name = f.name || '(deleted form)'; r.form_kind = f.kind || '';
+    r.url = ce_fbLinkUrl(P, l.code, p.site_url);
+    r.summary = ce_fbSummarise(ce_fbQuestions(f.questions), resp);
+    if (!ce_true(l.anonymous)) {
+      var done = {};
+      resp.forEach(function (x) { done[x.student_id] = x.submitted_at; });
+      r.respondents = enrolled.filter(function (x) { return x.status !== 'dropped'; }).map(function (x) { return { student_id: x.student_id, name: names[x.student_id] || x.student_id, submitted_at: done[x.student_id] || '' }; });
+    }
+    return r;
+  });
+  return {
+    batch: { id: b.id, code: b.code }, enrolled: enrolled.filter(function (x) { return x.status !== 'dropped'; }).length,
+    forms: forms.filter(function (f) { return ce_true(f.active); }).map(function (f) { return { id: f.id, name: f.name, kind: f.kind }; }),
+    links: links, can_manage: ce_can(P, user, 'feedback', 'create')
+  };
+}
+
+/** p: { batch_id, form_id, closes_on, anonymous, site_url } — creates (or reopens) the batch's link for this form. */
+function ce_fbLink(P, user, p) {
+  ce_require(P, user, 'feedback', 'create');
+  var b = ce_batchFor(P, user, p.batch_id, 'view');
+  var f = ce_find(P, 'FeedbackForms', p.form_id);
+  if (!f || !ce_true(f.active)) throw ce_err('validation', 'Choose an active feedback form.');
+  if (p.closes_on && isNaN(ce_dateToUTC(p.closes_on))) throw ce_err('validation', 'Closing date is not valid.');
+  if (!ce_settingsMap(P).public_site_url && /^https:\/\//.test(String(p.site_url || ''))) ce_setSystemSetting(P, 'public_site_url', String(p.site_url));
+  var cur = ce_live(P.store.all('FeedbackLinks')).filter(function (l) { return String(l.batch_id) === String(b.id) && String(l.form_id) === String(f.id); })[0];
+  if (cur) {
+    P.store.update('FeedbackLinks', cur, { status: 'open', closes_on: p.closes_on || cur.closes_on || '', updated_at: P.now(), updated_by: user.email });
+  } else {
+    var codes = {};
+    ce_live(P.store.all('FeedbackLinks')).forEach(function (l) { codes[l.code] = true; });
+    var code;
+    do { code = ''; for (var i = 0; i < 8; i++) code += CE_CODE_ALPHABET.charAt(Math.floor(Math.random() * 32)); } while (codes[code]);
+    var row = { id: P.store.nextId('FBL'), form_id: f.id, batch_id: b.id, code: code, status: 'open', opens_on: ce_localToday(P), closes_on: p.closes_on || '',
+      anonymous: p.anonymous === true || p.anonymous === 'yes' };
+    var st = ce_stamp(P, user.email); Object.keys(st).forEach(function (k) { row[k] = st[k]; });
+    P.store.insert('FeedbackLinks', row);
+    ce_audit(P, user.email, 'create', 'feedback', row.id, f.name + ' link for ' + b.code);
+  }
+  return ce_fbBatch(P, user, { batch_id: b.id, site_url: p.site_url });
+}
+
+function ce_fbClose(P, user, p) {
+  ce_require(P, user, 'feedback', 'create');
+  var l = ce_find(P, 'FeedbackLinks', p.link_id);
+  if (!l) throw ce_err('not_found', 'Link not found.');
+  ce_batchFor(P, user, l.batch_id, 'view');
+  P.store.update('FeedbackLinks', l, { status: p.open ? 'open' : 'closed', updated_at: P.now(), updated_by: user.email });
+  return ce_fbBatch(P, user, { batch_id: l.batch_id, site_url: p.site_url });
+}
+
+/** Results across batches. p: { by: trainer|course|centre|batch, form_kind } */
+function ce_fbOverview(P, user, p) {
+  ce_require(P, user, 'feedback', 'view');
+  var by = ['trainer', 'course', 'centre', 'batch'].indexOf(p.by) !== -1 ? p.by : 'trainer';
+  var batches = {};
+  ce_live(P.store.all('Batches')).forEach(function (b) { if (ce_inScope(P, user, CE_ENTITIES.batches, b)) batches[b.id] = b; });
+  var forms = {};
+  ce_live(P.store.all('FeedbackForms')).forEach(function (f) { forms[f.id] = f; });
+  var label = function (key) {
+    if (by === 'trainer') { var t = ce_find(P, 'Trainers', key); return t ? t.name : 'No trainer'; }
+    if (by === 'course') { var c = ce_find(P, 'Courses', key); return c ? c.name : key; }
+    if (by === 'centre') { var ce = ce_find(P, 'Centres', key); return ce ? ce.code + ' · ' + ce.name : key; }
+    return batches[key] ? batches[key].code : key;
+  };
+  var groups = {};
+  ce_live(P.store.all('FeedbackResponses')).forEach(function (r) {
+    var b = batches[r.batch_id];
+    var f = forms[r.form_id];
+    if (!b || !f || (p.form_kind && f.kind !== p.form_kind)) return;
+    var key = by === 'trainer' ? (r.trainer_id || b.lead_trainer_id || '') : by === 'course' ? b.course_id : by === 'centre' ? b.centre_id : b.id;
+    var g = groups[key] = groups[key] || { key: key, responses: 0, ratings: [], yes: 0, yesno: 0, batches: {} };
+    g.responses++; g.batches[b.id] = true;
+    var a = ce_json(r.answers, {});
+    ce_fbQuestions(f.questions).forEach(function (q) {
+      var v = a[q.id];
+      if (q.type === 'rating' && Number(v) >= 1 && Number(v) <= 5) g.ratings.push(Number(v));
+      if (q.type === 'yesno' && (v === 'yes' || v === 'no')) { g.yesno++; if (v === 'yes') g.yes++; }
+    });
+  });
+  return Object.keys(groups).map(function (k) {
+    var g = groups[k];
+    return { key: k, label: label(k), responses: g.responses, batches: Object.keys(g.batches).length,
+      score: g.ratings.length ? Math.round(g.ratings.reduce(function (a, b) { return a + b; }, 0) * 10 / g.ratings.length) / 10 : null,
+      yes_pct: g.yesno ? Math.round(g.yes * 100 / g.yesno) : null };
+  }).sort(function (a, b) { return (b.score || 0) - (a.score || 0); });
+}
+
+/* ---------- public (no sign-in) ---------- */
+function ce_fbPublicLink(P, code) {
+  code = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  var l = code.length === 8 ? ce_live(P.store.all('FeedbackLinks')).filter(function (x) { return x.code === code; })[0] : null;
+  if (!l) throw ce_err('not_found', 'This feedback link is not valid. Please check it with your trainer.');
+  var f = ce_find(P, 'FeedbackForms', l.form_id);
+  var b = ce_find(P, 'Batches', l.batch_id);
+  if (!f || !b) throw ce_err('not_found', 'This feedback link is not valid.');
+  var open = l.status === 'open' && !(l.closes_on && l.closes_on < ce_localToday(P));
+  return { link: l, form: f, batch: b, open: open };
+}
+function ce_publicFeedbackForm(P, p) {
+  var x = ce_fbPublicLink(P, p.code);
+  var course = ce_find(P, 'Courses', x.batch.course_id) || {};
+  var s = ce_settingsMap(P);
+  return { open: x.open, org: s.org_name, form: { name: x.form.name, intro: x.form.intro || '', questions: ce_fbQuestions(x.form.questions) },
+    batch: { code: x.batch.code, course: course.name || '', start_date: x.batch.start_date, end_date: x.batch.end_date }, anonymous: ce_true(x.link.anonymous) };
+}
+/** p: { code, phone, answers: { qid: value }, website (honeypot) } — one answer set per student per link (a resubmission replaces it). */
+function ce_publicFeedbackSubmit(P, p) {
+  var x = ce_fbPublicLink(P, p.code);
+  if (!x.open) throw ce_err('closed', 'This feedback form is closed.');
+  if (p.website) return { ok: true, message: 'Thank you!' };
+  var phone = String(p.phone || '').replace(/\D/g, '').slice(-10);
+  if (phone.length !== 10) throw ce_err('validation', 'Enter the 10-digit mobile number you registered with.');
+  var students = {};
+  ce_live(P.store.all('Students')).forEach(function (s) { students[s.id] = s; });
+  var match = ce_live(P.store.all('BatchStudents')).filter(function (e) {
+    return String(e.batch_id) === String(x.batch.id) && ['removed'].indexOf(e.status) === -1 && students[e.student_id] && String(students[e.student_id].phone).replace(/\D/g, '').slice(-10) === phone;
+  })[0];
+  if (!match) throw ce_err('validation', 'This mobile number is not registered in this batch. Use the number you gave at registration, or ask your trainer.');
+  var qs = ce_fbQuestions(x.form.questions), ans = p.answers || {}, clean = {};
+  qs.forEach(function (q) {
+    var v = ans[q.id] === undefined || ans[q.id] === null ? '' : String(ans[q.id]).trim();
+    if (!v) { if (q.required === 'yes') throw ce_err('validation', 'Please answer: ' + q.text); return; }
+    if (q.type === 'rating' && !(Number(v) >= 1 && Number(v) <= 5 && Math.round(Number(v)) === Number(v))) throw ce_err('validation', 'Choose 1 to 5 for: ' + q.text);
+    if (q.type === 'yesno' && ['yes', 'no'].indexOf(v) === -1) throw ce_err('validation', 'Choose yes or no for: ' + q.text);
+    if (q.type === 'choice' && String(q.options).split(',').map(function (o) { return o.trim(); }).indexOf(v) === -1) throw ce_err('validation', 'Choose one of the options for: ' + q.text);
+    clean[q.id] = q.type === 'text' ? v.slice(0, 2000) : v;
+  });
+  var existing = ce_live(P.store.all('FeedbackResponses')).filter(function (r) { return String(r.link_id) === String(x.link.id) && String(r.student_id) === String(match.student_id); })[0];
+  var data = { answers: JSON.stringify(clean), submitted_at: P.now(), trainer_id: x.batch.lead_trainer_id || '', updated_at: P.now(), updated_by: 'feedback-form' };
+  if (existing) P.store.update('FeedbackResponses', existing, data);
+  else {
+    var row = { id: P.store.nextId('FBR'), link_id: x.link.id, form_id: x.form.id, batch_id: x.batch.id, student_id: match.student_id };
+    Object.keys(data).forEach(function (k) { row[k] = data[k]; });
+    var st = ce_stamp(P, 'feedback-form'); Object.keys(st).forEach(function (k) { if (row[k] === undefined) row[k] = st[k]; });
+    P.store.insert('FeedbackResponses', row);
+  }
+  return { ok: true, updated: !!existing, message: existing ? 'Your earlier answers have been replaced. Thank you!' : 'Thank you for your feedback!' };
+}
+
+/** Feedback block for the Final Report (end-of-course forms first). */
+function ce_fbForReport(P, batchId) {
+  var forms = {};
+  ce_live(P.store.all('FeedbackForms')).forEach(function (f) { forms[f.id] = f; });
+  return ce_live(P.store.all('FeedbackLinks')).filter(function (l) { return String(l.batch_id) === String(batchId); }).map(function (l) {
+    var f = forms[l.form_id] || {};
+    var s = ce_fbSummarise(ce_fbQuestions(f.questions), ce_fbResponses(P, l.id), 8);
+    return { form: f.name || '', kind: f.kind || '', responses: s.responses, score: s.score, questions: s.questions };
+  }).sort(function (a, b) { return (b.kind === 'End-of-course') - (a.kind === 'End-of-course'); });
+}
+
+/* ====================================================================== */
 /* Router                                                                 */
 /* ====================================================================== */
 function ce_route(P, req) {
@@ -3755,6 +3996,8 @@ function ce_route(P, req) {
   if (a === 'auth.login') return ce_login(P, p);
   if (a === 'public.enquiry') return P.lock(function () { return ce_publicEnquiry(P, p); });
   if (a === 'public.verify') return ce_publicVerify(P, p);
+  if (a === 'public.feedbackForm') return ce_publicFeedbackForm(P, p);
+  if (a === 'public.feedbackSubmit') return P.lock(function () { return ce_publicFeedbackSubmit(P, p); });
   if (a === 'public.config') return { enquiry_open: String(ce_settingsMap(P).public_enquiry_enabled || '').toLowerCase() === 'yes', org: ce_settingsMap(P).org_name };
   var user = ce_sessionUser(P, req.token);
   var locked = function (fn) { return P.lock(fn); };
@@ -3805,6 +4048,10 @@ function ce_route(P, req) {
     case 'notes.add': return locked(function () { return ce_notesAdd(P, user, p); });
     case 'enquiry.convert': return locked(function () { return ce_enquiryConvert(P, user, p); });
     case 'counts.mine': return ce_myCounts(P, user);
+    case 'fb.batch': return ce_fbBatch(P, user, p);
+    case 'fb.link': return locked(function () { return ce_fbLink(P, user, p); });
+    case 'fb.close': return locked(function () { return ce_fbClose(P, user, p); });
+    case 'fb.overview': return ce_fbOverview(P, user, p);
     case 'alerts.info': return ce_alertsInfo(P, user);
     case 'alerts.save': return locked(function () { return ce_alertsSave(P, user, p); });
     case 'alerts.run':

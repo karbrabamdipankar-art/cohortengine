@@ -31,11 +31,11 @@ Get-ChildItem (Join-Path $root 'web\js') -Recurse -Filter *.js | Where-Object { 
   $new = [regex]::Replace($txt, $importRe, "`$1`$2?v=$version'")
   if ($new -ne $txt) { [IO.File]::WriteAllText($_.FullName, $new, $utf8) }
 }
-foreach ($page in 'index.html', 'enquire.html', 'verify.html') {
+foreach ($page in 'index.html', 'enquire.html', 'verify.html', 'feedback.html') {
   $indexPath = Join-Path $root "web\$page"
   if (-not (Test-Path $indexPath)) { continue }
   $index = [IO.File]::ReadAllText($indexPath, [Text.Encoding]::UTF8)
-  $index = [regex]::Replace($index, '(src|href)="(js/main\.js|js/enquire\.js|js/verify\.js|css/app\.css|config\.js)(?:\?v=[^"]*)?"', "`$1=`"`$2?v=$version`"")
+  $index = [regex]::Replace($index, '(src|href)="(js/main\.js|js/enquire\.js|js/verify\.js|js/feedback\.js|css/app\.css|config\.js)(?:\?v=[^"]*)?"', "`$1=`"`$2?v=$version`"")
   [IO.File]::WriteAllText($indexPath, $index, $utf8)
 }
 

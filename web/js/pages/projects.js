@@ -1,7 +1,7 @@
 // Projects: funded projects with targets per centre. (Bills & payments come with Project finance, phase 1.)
-import { h, pill, fmtDate, fmtMoney, fmtNum, confirmDialog } from '../ui.js?v=0.10.0';
-import { mountList } from '../listPage.js?v=0.10.0';
-import { state, listOptions } from '../state.js?v=0.10.0';
+import { h, pill, fmtDate, fmtMoney, fmtNum, confirmDialog } from '../ui.js?v=0.11.0';
+import { mountList } from '../listPage.js?v=0.11.0';
+import { state, listOptions } from '../state.js?v=0.11.0';
 
 export const MODULE = 'projects';
 
