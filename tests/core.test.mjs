@@ -588,6 +588,50 @@ ok(rpl.placements.length === 1 && rpl.placements[0].employer === 'Shillong Retai
 call(PO, 'plc.followup', { followup_id: pd.followups[1].id, checked_on: '2027-07-30', still_employed: 'no', notes: 'Moved to Guwahati' });
 ok(call(PO, 'plc.detail', { id: plc.data.id }).data.placement.status === 'Left', 'left the job: status updated');
 
+// ---------- 2f: calendar, clashes, booking ----------
+const jan = call(M, 'cal.events', { from: '2027-01-01', to: '2027-01-31' }).data;
+const types = new Set(jan.events.map((e) => e.type));
+ok(['session', 'followup', 'task', 'drive'].every((x) => types.has(x)) && jan.events.some((e) => e.type === 'session' && e.batch_id === ba.id && e.start === '10:00'), 'calendar merges sessions, follow-ups, tasks and drives');
+ok(call(M, 'cal.events', { from: '2027-01-01', to: '2027-06-30' }).error.code === 'validation', 'range limited to about three months');
+const janT = call(TA, 'cal.events', { from: '2027-01-01', to: '2027-01-31', types: ['session'] }).data.events;
+ok(janT.length > 0 && janT.every((e) => e.type === 'session') && call(TB, 'cal.events', { from: '2027-01-01', to: '2027-01-31', types: ['session'] }).data.events.every((e) => e.centre_id !== shl.id), 'trainer filter by type; other centre sees none of these');
+ok(call(M, 'cal.events', { from: '2027-01-01', to: '2027-01-31', batch_id: ba.id }).data.events.every((e) => e.batch_id === ba.id), 'batch filter');
+const bclash = call(A, 'entity.save', { entity: 'batches', record: { project_id: prj.id, course_id: crs.id, centre_id: shl.id, start_date: '2027-01-04', lead_trainer_id: trA.id, start_time: '11:00', end_time: '13:00', working_days: 'Mon,Tue,Wed,Thu,Fri,Sat' } }).data;
+ok(/overlapping/.test(call(A, 'batch.enroll', { batch_id: bclash.id, student_ids: [al1.id], force: true }).error.message), 'enrolment already blocks overlapping batches');
+P.tables.BatchStudents.push({ id: 'BS-X', batch_id: bclash.id, student_id: al1.id, status: 'active', is_deleted: false }); // e.g. dates edited after enrolment
+call(A, 'batch.generate', { batch_id: bclash.id });
+const cl = call(M, 'cal.events', { from: '2027-01-04', to: '2027-01-09' }).data.clashes;
+ok(cl.some((c) => c.kind === 'trainer' && /two batches/.test(c.text)) && cl.some((c) => c.kind === 'student' && /Alert One/.test(c.text)), 'trainer and student clashes found');
+call(A, 'entity.save', { entity: 'batches', record: { id: bclash.id, status: 'Cancelled' } });
+ok(call(M, 'cal.events', { from: '2027-01-04', to: '2027-01-09' }).data.clashes.length === 0, 'cancelled batch no longer clashes');
+// Booking pages
+const cUser = call(A, 'entity.list', { entity: 'users' }).data.find((u) => u.email === 'c@x.com');
+ok(/start and end/.test(call(M, 'entity.save', { entity: 'schedules', record: { name: 'Bad', user_id: cUser.id, centre_id: shl.id, days: 'Mon', start_time: '12:00', end_time: '10:00' } }).error.message), 'schedule times validated');
+const sch = call(M, 'entity.save', { entity: 'schedules', record: { name: 'Counselling at Shillong', user_id: cUser.id, centre_id: shl.id, days: 'Mon,Tue,Wed,Thu,Fri,Sat', start_time: '10:00', end_time: '12:00', slot_minutes: 30, days_ahead: 7, location: 'EE office, room 2' } }).data;
+ok(/^[A-Z2-9]{8}$/.test(sch.code) && sch.active === true, 'booking page created with a public code');
+call(A, 'entity.save', { entity: 'holidays', record: { date: '2027-05-04', name: 'Local holiday' } });
+P.setClock('2027-05-02T05:00:00Z'); // Sunday
+let sl = call(null, 'public.bookSlots', { code: sch.code.toLowerCase() }).data;
+ok(sl.slots[0].date === '2027-05-03' && sl.slots[0].times.join() === '10:00,10:30,11:00,11:30' && !sl.slots.some((d) => d.date === '2027-05-04' || d.date === '2027-05-09') && sl.with_name === 'Couns', 'free slots skip Sundays and holidays');
+ok(call(null, 'public.book', { code: sch.code, date: '2027-05-03', start_time: '09:00', name: 'Asha', phone: '9833300001' }).error.code === 'taken', 'time outside the slots refused');
+const bk = call(null, 'public.book', { code: sch.code, date: '2027-05-03', start_time: '10:30', name: 'Asha Marak', phone: '98333 00001', purpose: 'Which course is right for me?' });
+ok(bk.ok && /3 May 2027 at 10:30/.test(bk.data.message), 'slot booked');
+const enqB = P.tables.Enquiries.find((e) => e.phone === '9833300001');
+ok(enqB && enqB.source === 'Website booking' && enqB.counsellor_user_id === cUser.id && enqB.next_followup_date === '2027-05-03', 'booking creates an enquiry for the counsellor');
+ok(P.tables.Tasks.some((t) => /^Appointment: Asha Marak/.test(t.title) && t.assignee_user_id === cUser.id && t.due_date === '2027-05-03'), 'counsellor gets a task');
+sl = call(null, 'public.bookSlots', { code: sch.code }).data;
+ok(sl.slots[0].times.join() === '10:00,11:00,11:30', 'booked slot disappears');
+ok(call(null, 'public.book', { code: sch.code, date: '2027-05-03', start_time: '10:30', name: 'Other', phone: '9833300002' }).error.code === 'taken', 'cannot double-book');
+call(null, 'public.book', { code: sch.code, date: '2027-05-05', start_time: '10:00', name: 'Asha Marak', phone: '9833300001' });
+ok(/already have upcoming/.test(call(null, 'public.book', { code: sch.code, date: '2027-05-06', start_time: '10:00', name: 'Asha Marak', phone: '9833300001' }).error.message), 'at most two upcoming bookings per phone');
+const may = call(C, 'cal.events', { from: '2027-05-01', to: '2027-05-31', types: ['appointment'] }).data.events;
+ok(may.length === 2 && may.every((e) => e.mine && e.start), 'appointments on the counsellor calendar');
+const al = call(M, 'appt.list', {}).data;
+ok(al.length === 2 && al[0].schedule_name === 'Counselling at Shillong', 'appointment list for staff');
+ok(call(M, 'entity.save', { entity: 'appointments', record: { id: al[0].id, status: 'Done', notes: 'Advised JRP' } }).data.status === 'Done', 'mark appointment done');
+call(M, 'entity.setActive', { entity: 'schedules', id: sch.id, active: false });
+ok(call(null, 'public.bookSlots', { code: sch.code }).error.code === 'not_found', 'switched-off booking page refuses');
+
 // Regression: Phase 0 rules still hold
 ok(/own account/.test(call(A, 'entity.setActive', { entity: 'users', id: meta.me.id, active: false }).error.message), 'cannot deactivate self');
 ok(call(V, 'entity.list', { entity: 'users' }).error.code === 'forbidden', 'viewer cannot list users');

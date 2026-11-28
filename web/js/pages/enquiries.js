@@ -1,10 +1,10 @@
 // Enquiries: lead pipeline (Kanban by stage), list, follow-up board; calls/notes; convert to student.
-import { h, clear, pill, fmtDate, toast, confirmDialog, formDialog, spinner, emptyState } from '../ui.js?v=0.12.0';
-import { icon } from '../icons.js?v=0.12.0';
-import { api } from '../api.js?v=0.12.0';
-import { state, can, me, listOptions, centreCode, centreOptions, projectOptions, courseOptions } from '../state.js?v=0.12.0';
-import { setTopTabs, refreshBadges } from '../shell.js?v=0.12.0';
-import { recordPanel, kanban, dueBucket, DUE_COLUMNS, istToday, userDirectory } from '../workspace.js?v=0.12.0';
+import { h, clear, pill, fmtDate, toast, confirmDialog, formDialog, spinner, emptyState } from '../ui.js?v=0.13.0';
+import { icon } from '../icons.js?v=0.13.0';
+import { api } from '../api.js?v=0.13.0';
+import { state, can, me, listOptions, centreCode, centreOptions, projectOptions, courseOptions } from '../state.js?v=0.13.0';
+import { setTopTabs, refreshBadges } from '../shell.js?v=0.13.0';
+import { recordPanel, kanban, dueBucket, DUE_COLUMNS, istToday, userDirectory } from '../workspace.js?v=0.13.0';
 
 export const MODULE = 'enquiries';
 const STAGE_COLORS = ['#39a8ef', '#2fc6f6', '#55d0e0', '#47e4c2', '#7fc400', '#29ad49', '#ff5752', '#f4433e', '#a8adb4'];

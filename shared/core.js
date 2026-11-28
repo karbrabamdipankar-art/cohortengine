@@ -17,7 +17,7 @@
  *   P.lock(fn) → fn()
  * Keep this file free of `?.` / `??` (older Apps Script parsers) and of platform globals.
  */
-var CE_VERSION = '0.12.0';
+var CE_VERSION = '0.13.0';
 
 /* ====================================================================== */
 /* Schema                                                                 */
@@ -88,6 +88,8 @@ var CE_SCHEMA = {
     'batch_id', 'centre_id', 'category', 'description', 'priority', 'is_anonymous', 'is_sensitive', 'status',
     'assigned_user_id', 'due_date', 'resolution', 'resolved_at', 'closed_at']),
   Notes: ce_withCommon(['id', 'entity', 'record_id', 'kind', 'text']),
+  AppointmentSchedules: ce_withCommon(['id', 'name', 'user_id', 'centre_id', 'days', 'start_time', 'end_time', 'slot_minutes', 'days_ahead', 'location', 'note', 'code', 'active']),
+  Appointments: ce_withCommon(['id', 'schedule_id', 'centre_id', 'user_id', 'date', 'start_time', 'end_time', 'name', 'phone', 'purpose', 'status', 'enquiry_id', 'student_id', 'notes']),
   Employers: ce_withCommon(['id', 'name', 'sector', 'contact_person', 'phone', 'email', 'address', 'district', 'website', 'notes', 'active']),
   PlacementDrives: ce_withCommon(['id', 'employer_id', 'centre_id', 'title', 'role', 'salary_min', 'salary_max', 'openings', 'date', 'venue', 'status', 'notes']),
   DriveCandidates: ce_withCommon(['id', 'drive_id', 'student_id', 'stage', 'notes']),
@@ -222,6 +224,8 @@ var CE_ENTITIES = {
     scope: [{ field: 'centre_pref_id', userField: 'centre_ids' }]
   },
   tasks: { tab: 'Tasks', module: 'tasks', prefix: 'TSK', required: ['title'] },
+  schedules: { tab: 'AppointmentSchedules', module: 'calendar', prefix: 'APS', required: ['name', 'user_id', 'centre_id'], hasActive: true, scope: [{ field: 'centre_id', userField: 'centre_ids' }] },
+  appointments: { tab: 'Appointments', module: 'calendar', prefix: 'APT', required: ['schedule_id'], scope: [{ field: 'centre_id', userField: 'centre_ids' }] },
   employers: { tab: 'Employers', module: 'placements', prefix: 'EMP', required: ['name'], hasActive: true },
   drives: { tab: 'PlacementDrives', module: 'placements', prefix: 'DRV', required: ['employer_id', 'centre_id'], scope: [{ field: 'centre_id', userField: 'centre_ids' }] },
   placements: { tab: 'Placements', module: 'placements', prefix: 'PLC', required: ['student_id'], scope: [{ field: 'centre_id', userField: 'centre_ids' }] },
@@ -2551,7 +2555,7 @@ function ce_meta(P, user) {
     task_statuses: CE_TASK_STATUSES, priorities: CE_PRIORITIES, complaint_statuses: CE_COMPLAINT_STATUSES,
     enquiry_stages: ce_enquiryStages(P).filter(function (s) { return s.active; }),
     assessment_types: CE_ASSESS_TYPES,
-    placement_types: CE_PLACEMENT_TYPES, placement_statuses: CE_PLACEMENT_STATUSES, drive_statuses: CE_DRIVE_STATUSES,
+    appointment_statuses: CE_APPT_STATUSES, placement_types: CE_PLACEMENT_TYPES, placement_statuses: CE_PLACEMENT_STATUSES, drive_statuses: CE_DRIVE_STATUSES,
     counts: ce_myCounts(P, user)
   };
 }
@@ -4294,6 +4298,268 @@ function ce_plcForReport(P, batchId) {
 }
 
 /* ====================================================================== */
+/* 2f: Calendar (all dated things in one place), clash checks,            */
+/*     public appointment booking ("open slots")                          */
+/* ====================================================================== */
+var CE_APPT_STATUSES = ['Booked', 'Done', 'No-show', 'Cancelled'];
+
+function ce_hm(t) { var m = String(t || '').match(/^(\d{1,2}):(\d{2})/); return m ? Number(m[1]) * 60 + Number(m[2]) : null; }
+function ce_hmStr(n) { return ce_pad(Math.floor(n / 60), 2) + ':' + ce_pad(n % 60, 2); }
+function ce_timesOverlap(a1, a2, b1, b2) {
+  var A1 = ce_hm(a1), A2 = ce_hm(a2), B1 = ce_hm(b1), B2 = ce_hm(b2);
+  if (A1 === null || B1 === null) return true; // no times = whole day
+  if (A2 === null) A2 = A1 + 60;
+  if (B2 === null) B2 = B1 + 60;
+  return A1 < B2 && B1 < A2;
+}
+
+CE_HOOKS.schedules = {
+  validate: function (P, user, merged, current, isNew, data) {
+    var u = ce_find(P, 'Users', merged.user_id);
+    if (!u || !ce_true(u.active)) throw ce_err('validation', 'Choose who the appointments are with (an active user).');
+    if (!ce_find(P, 'Centres', merged.centre_id)) throw ce_err('validation', 'Choose the centre.');
+    var s = ce_hm(merged.start_time), e = ce_hm(merged.end_time), len = Number(merged.slot_minutes || 30);
+    if (s === null || e === null || e <= s) throw ce_err('validation', 'Enter the daily start and end times (e.g. 10:00 to 13:00).');
+    if (!(len >= 10 && len <= 240)) throw ce_err('validation', 'Each appointment should be 10 to 240 minutes long.');
+    data.slot_minutes = len;
+    var days = String(merged.days || '').split(',').map(function (d) { return d.trim(); }).filter(function (d) { return CE_WEEKDAYS.indexOf(d) !== -1; });
+    if (!days.length) throw ce_err('validation', 'Choose the days slots are offered.');
+    data.days = days.join(',');
+    var ahead = Number(merged.days_ahead || 14);
+    if (!(ahead >= 1 && ahead <= 90)) throw ce_err('validation', 'Booking window must be 1 to 90 days.');
+    data.days_ahead = ahead;
+    if (isNew && merged.active === undefined) data.active = true;
+  },
+  beforeInsert: function (P, user, data) {
+    var codes = {};
+    ce_live(P.store.all('AppointmentSchedules')).forEach(function (x) { codes[x.code] = true; });
+    var code;
+    do { code = ''; for (var i = 0; i < 8; i++) code += CE_CODE_ALPHABET.charAt(Math.floor(Math.random() * 32)); } while (codes[code]);
+    data.code = code;
+  }
+};
+
+CE_HOOKS.appointments = {
+  prepare: function (P, user, merged, data) {
+    var s = ce_find(P, 'AppointmentSchedules', merged.schedule_id);
+    if (s) { merged.centre_id = s.centre_id; data.centre_id = s.centre_id; }
+  },
+  validate: function (P, user, merged, current, isNew, data) {
+    if (CE_APPT_STATUSES.indexOf(merged.status || 'Booked') === -1) throw ce_err('validation', 'Unknown status.');
+    if (isNew) {
+      if (!ce_find(P, 'AppointmentSchedules', merged.schedule_id)) throw ce_err('validation', 'Choose the booking page.');
+      if (isNaN(ce_dateToUTC(merged.date)) || ce_hm(merged.start_time) === null) throw ce_err('validation', 'Enter the date and time.');
+      if (!merged.status) data.status = 'Booked';
+      if (ce_apptTaken(P, merged.schedule_id, merged.date, merged.start_time)) throw ce_err('validation', 'That slot is already booked.');
+    }
+  }
+};
+
+function ce_apptTaken(P, scheduleId, date, start, exceptId) {
+  return ce_live(P.store.all('Appointments')).some(function (a) {
+    return String(a.schedule_id) === String(scheduleId) && a.date === date && a.start_time === start && a.status !== 'Cancelled' && String(a.id) !== String(exceptId || '');
+  });
+}
+
+/** Free slots for a schedule, from today (later today only) up to days_ahead. */
+function ce_apptSlots(P, sch) {
+  var localNow = new Date(Date.parse(P.now()) + CE_TZ_OFFSET_MIN * 60000).toISOString();
+  var today = localNow.slice(0, 10), nowMin = ce_hm(localNow.slice(11, 16));
+  var days = String(sch.days || '').split(',');
+  var holidays = ce_live(P.store.all('Holidays')).filter(function (x) { return !x.centre_id || String(x.centre_id) === String(sch.centre_id); }).map(function (x) { return x.date; });
+  var booked = {};
+  ce_live(P.store.all('Appointments')).forEach(function (a) { if (String(a.schedule_id) === String(sch.id) && a.status !== 'Cancelled') booked[a.date + ' ' + a.start_time] = true; });
+  var s = ce_hm(sch.start_time), e = ce_hm(sch.end_time), len = Number(sch.slot_minutes) || 30;
+  var out = [];
+  for (var i = 0; i <= Number(sch.days_ahead || 14); i++) {
+    var d = ce_addDays(today, i);
+    if (days.indexOf(ce_weekday(d)) === -1 || holidays.indexOf(d) !== -1) continue;
+    var times = [];
+    for (var t = s; t + len <= e; t += len) {
+      if (d === today && t <= nowMin + 30) continue; // at least 30 minutes' notice
+      if (!booked[d + ' ' + ce_hmStr(t)]) times.push(ce_hmStr(t));
+    }
+    if (times.length) out.push({ date: d, times: times });
+  }
+  return out;
+}
+
+function ce_schByCode(P, code) {
+  code = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  var s = code.length === 8 ? ce_live(P.store.all('AppointmentSchedules')).filter(function (x) { return x.code === code; })[0] : null;
+  if (!s || !ce_true(s.active)) throw ce_err('not_found', 'This booking link is not active. Please contact us directly.');
+  return s;
+}
+
+function ce_publicBookSlots(P, p) {
+  var s = ce_schByCode(P, p.code);
+  var centre = ce_find(P, 'Centres', s.centre_id) || {};
+  var u = ce_find(P, 'Users', s.user_id) || {};
+  var st = ce_settingsMap(P);
+  return { org: st.org_name, org_phone: st.org_phone, name: s.name, with_name: u.name || '', centre: centre.name || '', location: s.location || centre.address || centre.name || '',
+    note: s.note || '', slot_minutes: Number(s.slot_minutes), slots: ce_apptSlots(P, s) };
+}
+
+/** p: { code, date, start_time, name, phone, purpose, website } */
+function ce_publicBook(P, p) {
+  var s = ce_schByCode(P, p.code);
+  if (p.website) return { ok: true, message: 'Booked.' };
+  var name = String(p.name || '').trim().slice(0, 120), phone = String(p.phone || '').replace(/\D/g, '').slice(-10);
+  if (!name || phone.length !== 10) throw ce_err('validation', 'Please give your name and a 10-digit mobile number.');
+  var free = ce_apptSlots(P, s).filter(function (d) { return d.date === p.date; })[0];
+  if (!free || free.times.indexOf(p.start_time) === -1) throw ce_err('taken', 'Sorry, that time is no longer free. Please pick another.');
+  var today = ce_localToday(P);
+  var mine = ce_live(P.store.all('Appointments')).filter(function (a) { return String(a.phone) === phone && a.date >= today && a.status === 'Booked'; });
+  if (mine.length >= 2) throw ce_err('validation', 'You already have upcoming appointments with us. Please call us to change them.');
+  // Link to an existing enquiry or student by phone; otherwise create an enquiry.
+  var enq = ce_live(P.store.all('Enquiries')).filter(function (e) { return String(e.phone).slice(-10) === phone; })[0];
+  var stu = ce_live(P.store.all('Students')).filter(function (x) { return String(x.phone).replace(/\D/g, '').slice(-10) === phone; })[0];
+  if (!enq && !stu) {
+    var stages = ce_enquiryStages(P);
+    enq = { id: P.store.nextId('ENQ'), name: name, phone: phone, alt_phone: '', email: '', gender: '', dob: '', district: '', address: '', qualification: '', ee_reg_no: '',
+      course_interest_id: '', centre_pref_id: s.centre_id, project_id: '', source: 'Website booking', referred_by: '', counsellor_user_id: s.user_id,
+      stage: (stages[0] || {}).value || 'New', lost_reason: '', next_followup_date: p.date, notes: String(p.purpose || '').slice(0, 1000), converted_student_id: '' };
+    var es = ce_stamp(P, 'booking-page'); Object.keys(es).forEach(function (k) { enq[k] = es[k]; });
+    P.store.insert('Enquiries', enq);
+  }
+  var len = Number(s.slot_minutes) || 30;
+  var row = { id: P.store.nextId('APT'), schedule_id: s.id, centre_id: s.centre_id, user_id: s.user_id, date: p.date, start_time: p.start_time, end_time: ce_hmStr(ce_hm(p.start_time) + len),
+    name: name, phone: phone, purpose: String(p.purpose || '').trim().slice(0, 500), status: 'Booked', enquiry_id: enq ? enq.id : '', student_id: stu ? stu.id : '', notes: '' };
+  var st = ce_stamp(P, 'booking-page'); Object.keys(st).forEach(function (k) { row[k] = st[k]; });
+  P.store.insert('Appointments', row);
+  var who = ce_activeUser(P, s.user_id);
+  if (who) ce_alertTask(P, { title: 'Appointment: ' + name + ', ' + ce_fmtDay(p.date) + ' ' + p.start_time, description: name + ' (' + phone + ') booked "' + s.name + '".' + (row.purpose ? ' Purpose: ' + row.purpose : ''),
+    assignee: who, centre_id: s.centre_id, due_date: p.date, priority: 'Normal', related_type: enq ? 'Enquiry' : 'Student', related_id: enq ? enq.id : (stu ? stu.id : '') });
+  ce_audit(P, 'booking-page', 'create', 'appointments', row.id, 'Booked ' + s.name + ' on ' + p.date + ' ' + p.start_time);
+  var centre = ce_find(P, 'Centres', s.centre_id) || {};
+  return { ok: true, message: 'Booked for ' + ce_fmtDay(p.date) + ' at ' + p.start_time + (s.location || centre.name ? ', ' + (s.location || centre.name) : '') + '. Please come 10 minutes early.' };
+}
+
+/** Everything with a date, for the calendar. p: { from, to, centre_id, batch_id, trainer_id, types: [] } */
+function ce_calEvents(P, user, p) {
+  ce_require(P, user, 'calendar', 'view');
+  var from = String(p.from || ''), to = String(p.to || '');
+  if (isNaN(ce_dateToUTC(from)) || isNaN(ce_dateToUTC(to)) || to < from) throw ce_err('validation', 'Choose a date range.');
+  if ((ce_dateToUTC(to) - ce_dateToUTC(from)) / 86400000 > 100) throw ce_err('validation', 'Choose at most about three months at a time.');
+  var want = function (t) { return !p.types || !p.types.length || p.types.indexOf(t) !== -1; };
+  var inRange = function (d) { return d && d >= from && d <= to; };
+  var ev = [];
+  var batches = {};
+  ce_live(P.store.all('Batches')).forEach(function (b) {
+    if (!ce_can(P, user, 'batches', 'view') || !ce_inScope(P, user, CE_ENTITIES.batches, b) || b.status === 'Cancelled') return;
+    if (p.centre_id && String(b.centre_id) !== String(p.centre_id)) return;
+    if (p.batch_id && String(b.id) !== String(p.batch_id)) return;
+    batches[b.id] = b;
+  });
+  var trainers = {};
+  ce_live(P.store.all('Trainers')).forEach(function (t) { trainers[t.id] = t.name; });
+  if (want('session')) ce_live(P.store.all('Sessions')).forEach(function (s) {
+    var b = batches[s.batch_id];
+    if (!b || !inRange(s.date) || s.status === 'Cancelled') return;
+    var tid = s.trainer_id || b.lead_trainer_id;
+    if (p.trainer_id && String(tid) !== String(p.trainer_id)) return;
+    ev.push({ id: s.id, type: 'session', date: s.date, start: s.start_time || b.start_time, end: s.end_time || b.end_time, title: b.code + ' · Day ' + s.day_no,
+      sub: [trainers[tid], b.venue].filter(Boolean).join(' · '), centre_id: b.centre_id, batch_id: b.id, trainer_id: tid || '', status: s.status, link: '#/batches/' + b.id });
+  });
+  if (want('assessment') && !p.trainer_id) ce_live(P.store.all('Assessments')).forEach(function (a) {
+    var b = batches[a.batch_id];
+    if (!b || !inRange(a.date)) return;
+    ev.push({ id: a.id, type: 'assessment', date: a.date, title: a.name + ' · ' + b.code, sub: a.type, centre_id: b.centre_id, batch_id: b.id, link: '#/batches/' + b.id });
+  });
+  if (want('holiday')) ce_live(P.store.all('Holidays')).forEach(function (h) {
+    if (!inRange(h.date) || (p.centre_id && h.centre_id && String(h.centre_id) !== String(p.centre_id))) return;
+    if (h.centre_id && !ce_inScope(P, user, CE_ENTITIES.centres, { id: h.centre_id })) return;
+    ev.push({ id: h.id, type: 'holiday', date: h.date, title: h.name, sub: h.centre_id ? ((ce_find(P, 'Centres', h.centre_id) || {}).code || '') : 'All centres', centre_id: h.centre_id || '' });
+  });
+  if (want('followup') && ce_can(P, user, 'enquiries', 'view') && !p.batch_id && !p.trainer_id) {
+    var finals = ce_enquiryStages(P).filter(function (s) { return s.final; }).map(function (s) { return s.value; });
+    ce_live(P.store.all('Enquiries')).forEach(function (e) {
+      if (!inRange(e.next_followup_date) || finals.indexOf(e.stage) !== -1 || !ce_inScope(P, user, CE_ENTITIES.enquiries, e)) return;
+      if (p.centre_id && e.centre_pref_id && String(e.centre_pref_id) !== String(p.centre_id)) return;
+      ev.push({ id: e.id, type: 'followup', date: e.next_followup_date, title: 'Follow up: ' + e.name, sub: e.phone, centre_id: e.centre_pref_id || '', link: '#/enquiries/list/' + e.id });
+    });
+  }
+  if (want('task') && ce_can(P, user, 'tasks', 'view') && !p.batch_id && !p.trainer_id) ce_live(P.store.all('Tasks')).forEach(function (t) {
+    if (!inRange(t.due_date) || t.status === 'Done' || t.status === 'Cancelled' || !ce_inScope(P, user, CE_ENTITIES.tasks, t)) return;
+    if (t.created_by === CE_ALERT_SYSTEM && /^Appointment: /.test(t.title)) return; // the appointment itself is shown
+    if (p.centre_id && t.centre_id && String(t.centre_id) !== String(p.centre_id)) return;
+    ev.push({ id: t.id, type: 'task', date: t.due_date, title: t.title, sub: t.priority, centre_id: t.centre_id || '', mine: String(t.assignee_user_id) === String(user.id), link: '#/tasks/list/' + t.id });
+  });
+  if (ce_can(P, user, 'placements', 'view') && !p.batch_id && !p.trainer_id) {
+    if (want('drive')) ce_live(P.store.all('PlacementDrives')).forEach(function (d) {
+      if (!inRange(d.date) || d.status === 'Cancelled' || !ce_inScope(P, user, CE_ENTITIES.drives, d)) return;
+      if (p.centre_id && String(d.centre_id) !== String(p.centre_id)) return;
+      ev.push({ id: d.id, type: 'drive', date: d.date, title: 'Drive: ' + (d.title || d.role || ''), sub: (ce_find(P, 'Employers', d.employer_id) || {}).name || '', centre_id: d.centre_id, link: '#/placements/drives/' + d.id });
+    });
+    if (want('placement')) ce_live(P.store.all('PlacementFollowups')).forEach(function (f) {
+      if (f.checked_on || !inRange(f.due_date)) return;
+      var pl = ce_find(P, 'Placements', f.placement_id);
+      if (!pl || ce_true(pl.is_deleted) || pl.status === 'Left' || !ce_inScope(P, user, CE_ENTITIES.placements, pl)) return;
+      if (p.centre_id && String(pl.centre_id) !== String(p.centre_id)) return;
+      ev.push({ id: f.id, type: 'placement', date: f.due_date, title: f.due_month + '-month check: ' + ((ce_find(P, 'Students', pl.student_id) || {}).name || ''), sub: pl.employer_name || '', centre_id: pl.centre_id, link: '#/placements/list/' + pl.id });
+    });
+  }
+  if (want('appointment') && !p.batch_id && !p.trainer_id) ce_live(P.store.all('Appointments')).forEach(function (a) {
+    if (!inRange(a.date) || a.status === 'Cancelled' || !ce_inScope(P, user, CE_ENTITIES.appointments, a)) return;
+    if (p.centre_id && String(a.centre_id) !== String(p.centre_id)) return;
+    ev.push({ id: a.id, type: 'appointment', date: a.date, start: a.start_time, end: a.end_time, title: 'Appointment: ' + a.name, sub: a.purpose || a.phone, status: a.status, centre_id: a.centre_id,
+      mine: String(a.user_id) === String(user.id), link: '#/calendar/appointments/' + a.id });
+  });
+  ev.sort(function (a, b) { return (a.date + (a.start || '00:00')).localeCompare(b.date + (b.start || '00:00')); });
+  return { events: ev, clashes: ce_calClashes(P, user, from, to, batches) };
+}
+
+/** Double bookings among training sessions: the same trainer, the same room, or the same student in two places at once. */
+function ce_calClashes(P, user, from, to, batchesIn) {
+  var batches = batchesIn || {};
+  if (!batchesIn) ce_live(P.store.all('Batches')).forEach(function (b) { if (ce_inScope(P, user, CE_ENTITIES.batches, b) && b.status !== 'Cancelled') batches[b.id] = b; });
+  var sessions = ce_live(P.store.all('Sessions')).filter(function (s) { return batches[s.batch_id] && s.status !== 'Cancelled' && s.date >= from && s.date <= to; });
+  var byDate = {};
+  sessions.forEach(function (s) { (byDate[s.date] = byDate[s.date] || []).push(s); });
+  var enrol = {};
+  ce_live(P.store.all('BatchStudents')).forEach(function (x) { if (['dropped', 'removed'].indexOf(x.status) === -1) (enrol[x.batch_id] = enrol[x.batch_id] || []).push(x.student_id); });
+  var trainers = {}, students = {};
+  ce_live(P.store.all('Trainers')).forEach(function (t) { trainers[t.id] = t.name; });
+  var out = [], seen = {};
+  var hol = ce_live(P.store.all('Holidays'));
+  sessions.forEach(function (s) {
+    var B = batches[s.batch_id];
+    var hd = hol.filter(function (x) { return x.date === s.date && (!x.centre_id || String(x.centre_id) === String(B.centre_id)); })[0];
+    if (hd) out.push({ kind: 'holiday', date: s.date, batches: B.code, text: 'Training day ' + s.day_no + ' falls on a holiday (' + hd.name + ')' });
+  });
+  Object.keys(byDate).forEach(function (d) {
+    var list = byDate[d];
+    for (var i = 0; i < list.length; i++) for (var j = i + 1; j < list.length; j++) {
+      var a = list[i], b = list[j], A = batches[a.batch_id], B = batches[b.batch_id];
+      if (a.batch_id === b.batch_id) continue;
+      if (!ce_timesOverlap(a.start_time || A.start_time, a.end_time || A.end_time, b.start_time || B.start_time, b.end_time || B.end_time)) continue;
+      var ta = a.trainer_id || A.lead_trainer_id, tb = b.trainer_id || B.lead_trainer_id;
+      var pair = [A.code, B.code].sort().join(' & ');
+      var add = function (kind, text) { var k = kind + '|' + d + '|' + pair + '|' + text; if (seen[k]) return; seen[k] = true; out.push({ kind: kind, date: d, batches: pair, text: text }); };
+      if (ta && ta === tb) add('trainer', (trainers[ta] || 'Trainer') + ' is in two batches at once');
+      if (A.venue && B.venue && String(A.centre_id) === String(B.centre_id) && String(A.venue).trim().toLowerCase() === String(B.venue).trim().toLowerCase()) add('room', 'Room "' + A.venue + '" is booked twice');
+      var both = (enrol[A.id] || []).filter(function (sid) { return (enrol[B.id] || []).indexOf(sid) !== -1; });
+      if (both.length) {
+        if (!Object.keys(students).length) ce_live(P.store.all('Students')).forEach(function (s) { students[s.id] = s.name; });
+        add('student', both.length + ' student(s) in both batches: ' + both.slice(0, 5).map(function (sid) { return students[sid] || sid; }).join(', '));
+      }
+    }
+  });
+  return out.sort(function (a, b) { return a.date.localeCompare(b.date); });
+}
+
+/** Upcoming appointments for staff (with schedule names). */
+function ce_apptList(P, user, p) {
+  ce_require(P, user, 'calendar', 'view');
+  var from = p.from || ce_addDays(ce_localToday(P), -7);
+  var sch = {};
+  ce_live(P.store.all('AppointmentSchedules')).forEach(function (s) { sch[s.id] = s.name; });
+  return ce_live(P.store.all('Appointments')).filter(function (a) { return a.date >= from && ce_inScope(P, user, CE_ENTITIES.appointments, a); })
+    .map(function (a) { var r = ce_clean(a); r.schedule_name = sch[a.schedule_id] || ''; return r; })
+    .sort(function (a, b) { return (a.date + a.start_time).localeCompare(b.date + b.start_time); });
+}
+
+/* ====================================================================== */
 /* Router                                                                 */
 /* ====================================================================== */
 function ce_route(P, req) {
@@ -4303,6 +4569,8 @@ function ce_route(P, req) {
   if (a === 'auth.login') return ce_login(P, p);
   if (a === 'public.enquiry') return P.lock(function () { return ce_publicEnquiry(P, p); });
   if (a === 'public.verify') return ce_publicVerify(P, p);
+  if (a === 'public.bookSlots') return ce_publicBookSlots(P, p);
+  if (a === 'public.book') return P.lock(function () { return ce_publicBook(P, p); });
   if (a === 'public.feedbackForm') return ce_publicFeedbackForm(P, p);
   if (a === 'public.feedbackSubmit') return P.lock(function () { return ce_publicFeedbackSubmit(P, p); });
   if (a === 'public.config') return { enquiry_open: String(ce_settingsMap(P).public_enquiry_enabled || '').toLowerCase() === 'yes', org: ce_settingsMap(P).org_name };
@@ -4355,6 +4623,8 @@ function ce_route(P, req) {
     case 'notes.add': return locked(function () { return ce_notesAdd(P, user, p); });
     case 'enquiry.convert': return locked(function () { return ce_enquiryConvert(P, user, p); });
     case 'counts.mine': return ce_myCounts(P, user);
+    case 'cal.events': return ce_calEvents(P, user, p);
+    case 'appt.list': return ce_apptList(P, user, p);
     case 'plc.detail': return ce_plcDetail(P, user, p);
     case 'plc.followup': return locked(function () { return ce_plcFollowup(P, user, p); });
     case 'plc.upload': return locked(function () { return ce_plcUpload(P, user, p); });

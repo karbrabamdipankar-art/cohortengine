@@ -1,9 +1,9 @@
 // Dashboard: KPIs, project targets per centre, getting-started checklist, build roadmap.
-import { h, clear, fmtNum, fmtMoney, fmtDate, pill, spinner } from '../ui.js?v=0.12.0';
-import { icon } from '../icons.js?v=0.12.0';
-import { api, DEMO } from '../api.js?v=0.12.0';
-import { state, can, me, setting } from '../state.js?v=0.12.0';
-import { parseTargets } from './projects.js?v=0.12.0';
+import { h, clear, fmtNum, fmtMoney, fmtDate, pill, spinner } from '../ui.js?v=0.13.0';
+import { icon } from '../icons.js?v=0.13.0';
+import { api, DEMO } from '../api.js?v=0.13.0';
+import { state, can, me, setting } from '../state.js?v=0.13.0';
+import { parseTargets } from './projects.js?v=0.13.0';
 
 export const MODULE = 'dashboard';
 
@@ -145,12 +145,12 @@ function roadmap() {
   const phases = [
     { n: 0, title: 'Foundation', text: 'Sign-in, roles, users, centres, projects, settings, audit log.' },
     { n: 1, title: 'Run batches', text: 'Live: students, batches, attendance, photos, daily reports, kits, Final Report, finance, enquiries, tasks, complaints.' },
-    { n: 2, title: 'Outcomes & communication', text: 'Live: assessments & certificates, messages & staff inbox, automatic alerts, feedback, placements. Next: calendar & appointment booking.' },
+    { n: 2, title: 'Outcomes & communication', text: 'Live: assessments & certificates, messages & staff inbox, automatic alerts, feedback, placements, calendar & appointment booking.' },
     { n: 3, title: 'Money & self-service', text: 'Fees, stipends, expenses, student portal, offline mode.' }
   ];
   return h('div', { class: 'card card-pad' },
     h('div', { class: 'card-title' }, icon('sparkle', 16), 'Build roadmap'),
-    h('div', { class: 'roadmap' }, phases.map((p) => h('div', { class: 'phase' + (p.n <= 1 ? ' now' : '') },
-      h('div', { class: 'phase-title' }, `Phase ${p.n} · ${p.title}`, p.n <= 1 ? h('span', { class: 'pill pill-green', style: { marginLeft: '8px' } }, 'Live') : p.n === 2 ? h('span', { class: 'pill pill-blue', style: { marginLeft: '8px' } }, 'In progress') : null),
+    h('div', { class: 'roadmap' }, phases.map((p) => h('div', { class: 'phase' + (p.n <= 2 ? ' now' : '') },
+      h('div', { class: 'phase-title' }, `Phase ${p.n} · ${p.title}`, p.n <= 2 ? h('span', { class: 'pill pill-green', style: { marginLeft: '8px' } }, 'Live') : null),
       h('div', { class: 'phase-text' }, p.text)))));
 }
