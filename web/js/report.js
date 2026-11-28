@@ -115,7 +115,8 @@ export function renderReport(d, opts = {}) {
     }), 'small')));
   });
   const supportRows = d.students.flatMap((p) => p.support.map((r) => `<tr><td>${esc(p.name)}</td><td>${dt(r.date)}</td><td>${esc(r.type)}</td><td>${esc(r.employer)}</td><td>${nl(r.details)}</td><td>${esc(r.outcome)}</td></tr>`));
-  sections.push(sec('Placement support', table(['Name', 'Date', 'Support', 'Employer', 'Details', 'Outcome'], supportRows, 'small')));
+  const plRows = (d.placements || []).map((x) => `<tr><td>${esc(x.name)}</td><td>${esc(x.type)}</td><td>${esc(x.employer || '')}</td><td>${esc(x.role || '')}</td><td>${x.salary_monthly ? '₹' + Number(x.salary_monthly).toLocaleString('en-IN') : ''}</td><td>${dt(x.joining_date)}</td><td>${esc(x.status)}</td></tr>`);
+  sections.push(sec('Placement support', (plRows.length ? `<p><b>Placements recorded: ${plRows.length}</b></p>` + table(['Name', 'Type', 'Employer / business', 'Role', 'Monthly income', 'Joined', 'Status'], plRows, 'small') + '<p class="muted" style="margin-top:10px">Support given</p>' : '') + table(['Name', 'Date', 'Support', 'Employer', 'Details', 'Outcome'], supportRows, 'small')));
 
   /* Certification */
   sections.push(sec('Assessment & certification', `<p>Certificates for this course are issued by ${d.course.certificate_issuer === 'External' ? esc(d.course.certificate_body || 'an external body') : esc(d.org.name || 'the training organisation')}. ${s.training_over ? `Participants meeting the minimum attendance of ${d.course.min_attendance_pct}% and completing the course: <b>${s.completed}</b>.` : `Training is still in progress; ${s.on_track} participant(s) are currently at or above the ${d.course.min_attendance_pct}% attendance minimum.`}</p>

@@ -1,6 +1,6 @@
 // Public certificate verification (no sign-in): verify.html?c=CODE
-import { h, clear } from './ui.js?v=0.11.0';
-import { call } from './api.js?v=0.11.0';
+import { h, clear } from './ui.js?v=0.12.0';
+import { call } from './api.js?v=0.12.0';
 
 const box = document.getElementById('box');
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];

@@ -18,7 +18,7 @@
  *   P.lock(fn) → fn()
  * Keep this file free of `?.` / `??` (older Apps Script parsers) and of platform globals.
  */
-var CE_VERSION = '0.11.0';
+var CE_VERSION = '0.12.0';
 
 /* ====================================================================== */
 /* Schema                                                                 */
@@ -89,6 +89,11 @@ var CE_SCHEMA = {
     'batch_id', 'centre_id', 'category', 'description', 'priority', 'is_anonymous', 'is_sensitive', 'status',
     'assigned_user_id', 'due_date', 'resolution', 'resolved_at', 'closed_at']),
   Notes: ce_withCommon(['id', 'entity', 'record_id', 'kind', 'text']),
+  Employers: ce_withCommon(['id', 'name', 'sector', 'contact_person', 'phone', 'email', 'address', 'district', 'website', 'notes', 'active']),
+  PlacementDrives: ce_withCommon(['id', 'employer_id', 'centre_id', 'title', 'role', 'salary_min', 'salary_max', 'openings', 'date', 'venue', 'status', 'notes']),
+  DriveCandidates: ce_withCommon(['id', 'drive_id', 'student_id', 'stage', 'notes']),
+  Placements: ce_withCommon(['id', 'student_id', 'batch_id', 'centre_id', 'employer_id', 'employer_name', 'drive_id', 'type', 'role', 'salary_monthly', 'joining_date', 'status', 'offer_file_id', 'notes']),
+  PlacementFollowups: ce_withCommon(['id', 'placement_id', 'due_month', 'due_date', 'checked_on', 'still_employed', 'salary', 'proof_file_id', 'notes']),
   FeedbackForms: ce_withCommon(['id', 'name', 'kind', 'intro', 'questions', 'active']),
   FeedbackLinks: ce_withCommon(['id', 'form_id', 'batch_id', 'code', 'status', 'opens_on', 'closes_on', 'anonymous']),
   FeedbackResponses: ce_withCommon(['id', 'link_id', 'form_id', 'batch_id', 'student_id', 'trainer_id', 'answers', 'submitted_at']),
@@ -218,6 +223,9 @@ var CE_ENTITIES = {
     scope: [{ field: 'centre_pref_id', userField: 'centre_ids' }]
   },
   tasks: { tab: 'Tasks', module: 'tasks', prefix: 'TSK', required: ['title'] },
+  employers: { tab: 'Employers', module: 'placements', prefix: 'EMP', required: ['name'], hasActive: true },
+  drives: { tab: 'PlacementDrives', module: 'placements', prefix: 'DRV', required: ['employer_id', 'centre_id'], scope: [{ field: 'centre_id', userField: 'centre_ids' }] },
+  placements: { tab: 'Placements', module: 'placements', prefix: 'PLC', required: ['student_id'], scope: [{ field: 'centre_id', userField: 'centre_ids' }] },
   feedbackforms: { tab: 'FeedbackForms', module: 'feedback', prefix: 'FBF', required: ['name'], hasActive: true },
   templates: { tab: 'MessageTemplates', module: 'messaging', prefix: 'TPL', required: ['name', 'body'], hasActive: true },
   announcements: { tab: 'Announcements', module: 'messaging', prefix: 'ANN', required: ['title', 'body'] },
@@ -1823,6 +1831,7 @@ function ce_reportData(P, user, p) {
   data.billing = ce_live(P.store.all('BillLines')).filter(function (l) { return String(l.batch_id) === String(b.id) && activeBills[l.bill_id]; })
     .map(function (l) { var x = activeBills[l.bill_id]; return { bill_no: x.bill_no, bill_date: x.bill_date, description: l.description, amount: l.amount, submitted_on: x.submitted_on }; });
   data.feedback = ce_fbForReport(P, b.id);
+  data.placements = ce_plcForReport(P, b.id);
   data.summary = ce_reportSummary(data);
   data.checks = ce_reportChecks(data);
   data.can_file = ce_can(P, user, 'reports', 'export');
@@ -1847,7 +1856,7 @@ function ce_reportSummary(d) {
     kits_issued: d.students.filter(function (s) { return s.kit && s.kit.status === 'issued'; }).length,
     photos: d.days.reduce(function (a, x) { return a + x.photos.length; }, 0),
     support_sessions: d.students.reduce(function (a, s) { return a + s.support.length; }, 0),
-    placed: d.students.filter(function (s) { return s.support.some(function (r) { return r.type === 'Placed' || r.type === 'Self-employed'; }); }).length,
+    placed: d.students.filter(function (s) { return s.support.some(function (r) { return r.type === 'Placed' || r.type === 'Self-employed'; }) || (d.placements || []).some(function (x) { return x.name === s.name; }); }).length,
     external: d.course.external.map(function (x) {
       return { kind: x.kind, name: x.name, done: countExt(x.kind, x.name, x.kind === 'course' ? ['Enrolled', 'Completed'] : ['Taken']), completed: x.kind === 'course' ? countExt(x.kind, x.name, ['Completed']) : null };
     }),
@@ -2543,6 +2552,7 @@ function ce_meta(P, user) {
     task_statuses: CE_TASK_STATUSES, priorities: CE_PRIORITIES, complaint_statuses: CE_COMPLAINT_STATUSES,
     enquiry_stages: ce_enquiryStages(P).filter(function (s) { return s.active; }),
     assessment_types: CE_ASSESS_TYPES,
+    placement_types: CE_PLACEMENT_TYPES, placement_statuses: CE_PLACEMENT_STATUSES, drive_statuses: CE_DRIVE_STATUSES,
     counts: ce_myCounts(P, user)
   };
 }
@@ -3484,7 +3494,9 @@ var CE_ALERT_RULES = [
   { key: 'followup_due', name: 'Enquiry follow-ups due', params: { time: '09:00', email: 'no' },
     help: 'Each morning after this time, every counsellor with follow-ups due gets one task listing them.' },
   { key: 'batch_ending', name: 'Batch ends soon: closing checklist', params: { days: '7', email: 'no' },
-    help: 'This many days before a batch ends, the Centre Manager gets a checklist task: final assessment, certificates, Final Report, bill.' }
+    help: 'This many days before a batch ends, the Centre Manager gets a checklist task: final assessment, certificates, Final Report, bill.' },
+  { key: 'placement_followup', name: 'Placement follow-up due (3 / 6 / 12 months)', params: { email: 'no' },
+    help: 'When a placed student\u2019s 3, 6 or 12-month check is due, the Placement Officer (or Centre Manager) gets a task to call and record it.' }
 ];
 var CE_ALERT_SYSTEM = 'alerts@system';
 
@@ -3550,6 +3562,10 @@ function ce_activeUser(P, id) {
 function ce_trainerUser(P, trainerId) {
   var t = trainerId ? ce_find(P, 'Trainers', trainerId) : null;
   return t ? ce_activeUser(P, t.user_id) : null;
+}
+function ce_placementOfficer(P, centreId) {
+  var po = ce_live(P.store.all('Users')).filter(function (u) { return ce_true(u.active) && u.role === 'placement_officer' && (!ce_ids(u.centre_ids).length || ce_ids(u.centre_ids).indexOf(String(centreId)) !== -1); })[0];
+  return po || ce_centreManager(P, centreId);
 }
 function ce_centreManager(P, centreId) {
   var users = ce_live(P.store.all('Users')).filter(function (u) { return ce_true(u.active); });
@@ -3743,6 +3759,25 @@ function ce_alertsRun(P, opts) {
           checklist: ['Final assessment held and marks entered', 'Kits issued and acknowledged', 'External test results recorded', 'Certificates issued', 'Feedback collected',
             'Final Report notes written and report filed', 'Bill raised for the batch'].map(function (x) { return { text: x, done: false }; }) });
         return { task_id: t.id, emailed_to: ce_alertEmail(P, r5, who, summary, text) };
+      });
+    });
+  }
+
+  // 6. Placement follow-ups due.
+  if (rules.placement_followup) {
+    var r6 = rules.placement_followup;
+    ce_live(P.store.all('PlacementFollowups')).forEach(function (f) {
+      if (f.checked_on || !f.due_date || f.due_date > today) return;
+      var pl = ce_find(P, 'Placements', f.placement_id);
+      if (!pl || ce_true(pl.is_deleted) || pl.status === 'Left') return;
+      var s = students[pl.student_id] || { name: pl.student_id };
+      var who = ce_placementOfficer(P, pl.centre_id);
+      if (!who) return;
+      var summary = f.due_month + '-month follow-up: ' + s.name + ' (' + (pl.employer_name || pl.role || pl.type) + ')';
+      fire(r6, 'plcfu|' + f.id, { type: 'placement', id: pl.id }, summary, function () {
+        var text = 'Call ' + s.name + ' (' + (s.phone || 'no phone') + ') and check: still working at ' + (pl.employer_name || 'the job / business') + '? Current monthly income? Record it in Placements → Follow-ups due, with a salary slip if possible.';
+        var t = ce_alertTask(P, { title: summary, description: text, assignee: who, centre_id: pl.centre_id, due_date: ce_addDays(today, 3), priority: 'Normal', related_type: 'Student', related_id: s.id });
+        return { task_id: t.id, emailed_to: ce_alertEmail(P, r6, who, summary, text) };
       });
     });
   }
@@ -3988,6 +4023,278 @@ function ce_fbForReport(P, batchId) {
 }
 
 /* ====================================================================== */
+/* 2e: Employers, placement drives, placements, 3/6/12-month follow-ups   */
+/* ====================================================================== */
+var CE_PLACEMENT_TYPES = ['Wage employment', 'Self-employed', 'Apprenticeship'];
+var CE_PLACEMENT_STATUSES = ['Offered', 'Joined', 'Left'];
+var CE_DRIVE_STATUSES = ['Planned', 'Open', 'Done', 'Cancelled'];
+var CE_CANDIDATE_STAGES = ['Shortlisted', 'Interviewed', 'Selected', 'Rejected', 'Did not attend', 'Joined'];
+var CE_FOLLOWUP_MONTHS = [3, 6, 12];
+
+function ce_addMonths(date, n) {
+  var d = new Date(ce_dateToUTC(date));
+  var day = d.getUTCDate();
+  d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth() + n);
+  var last = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+  d.setUTCDate(Math.min(day, last));
+  return ce_utcToDate(d.getTime());
+}
+
+/** The student's most recent batch (for centre / batch defaults). */
+function ce_latestBatchOf(P, studentId) {
+  var list = ce_live(P.store.all('BatchStudents')).filter(function (x) { return String(x.student_id) === String(studentId) && x.status !== 'removed'; })
+    .map(function (x) { return ce_find(P, 'Batches', x.batch_id); }).filter(Boolean)
+    .sort(function (a, c) { return String(c.start_date).localeCompare(String(a.start_date)); });
+  return list[0] || null;
+}
+
+CE_HOOKS.employers = {
+  validate: function (P, user, merged, current, isNew, data) {
+    if (merged.phone) data.phone = String(merged.phone).replace(/[^\d+]/g, '');
+    if (isNew && merged.active === undefined) data.active = true;
+  }
+};
+
+CE_HOOKS.drives = {
+  validate: function (P, user, merged, current, isNew, data) {
+    if (!ce_find(P, 'Employers', merged.employer_id)) throw ce_err('validation', 'Choose the employer.');
+    if (!ce_find(P, 'Centres', merged.centre_id)) throw ce_err('validation', 'Choose the centre hosting the drive.');
+    if (merged.date && isNaN(ce_dateToUTC(merged.date))) throw ce_err('validation', 'Drive date is not valid.');
+    if (isNew && !merged.status) data.status = 'Planned';
+    if (CE_DRIVE_STATUSES.indexOf(data.status || merged.status) === -1) throw ce_err('validation', 'Unknown drive status.');
+    ['salary_min', 'salary_max', 'openings'].forEach(function (k) {
+      if (merged[k] !== undefined && merged[k] !== '' && (isNaN(Number(merged[k])) || Number(merged[k]) < 0)) throw ce_err('validation', k.replace('_', ' ') + ' must be a number.');
+    });
+    if (Number(merged.salary_min) && Number(merged.salary_max) && Number(merged.salary_min) > Number(merged.salary_max)) throw ce_err('validation', 'Minimum salary is more than the maximum.');
+  }
+};
+
+CE_HOOKS.placements = {
+  prepare: function (P, user, merged, data) {
+    var s = ce_find(P, 'Students', merged.student_id);
+    if (s && !merged.centre_id) { merged.centre_id = s.centre_id; data.centre_id = s.centre_id; }
+  },
+  validate: function (P, user, merged, current, isNew, data) {
+    var s = ce_find(P, 'Students', merged.student_id);
+    if (!s || !ce_inScope(P, user, CE_ENTITIES.students, s)) throw ce_err('validation', 'Student not found.');
+    if (current && String(current.student_id) !== String(merged.student_id)) throw ce_err('validation', 'A placement cannot move to another student.');
+    var type = merged.type || 'Wage employment';
+    if (CE_PLACEMENT_TYPES.indexOf(type) === -1) throw ce_err('validation', 'Unknown placement type.');
+    data.type = type;
+    var emp = merged.employer_id ? ce_find(P, 'Employers', merged.employer_id) : null;
+    if (merged.employer_id && !emp) throw ce_err('validation', 'Employer not found.');
+    if (type !== 'Self-employed' && !emp && !String(merged.employer_name || '').trim()) throw ce_err('validation', 'Choose the employer or type its name.');
+    if (type === 'Self-employed' && !String(merged.role || '').trim()) throw ce_err('validation', 'Describe the business (e.g. "Tailoring shop").');
+    if (emp) data.employer_name = emp.name;
+    if (merged.salary_monthly !== undefined && merged.salary_monthly !== '' && (isNaN(Number(merged.salary_monthly)) || Number(merged.salary_monthly) < 0)) throw ce_err('validation', 'Monthly income must be a number.');
+    if (merged.joining_date && isNaN(ce_dateToUTC(merged.joining_date))) throw ce_err('validation', 'Joining date is not valid.');
+    if (isNew && !merged.status) data.status = merged.joining_date ? 'Joined' : 'Offered';
+    var st = data.status || merged.status;
+    if (CE_PLACEMENT_STATUSES.indexOf(st) === -1) throw ce_err('validation', 'Unknown status.');
+    if (st === 'Joined' && !merged.joining_date) throw ce_err('validation', 'Enter the joining date.');
+    if (!merged.batch_id) { var b = ce_latestBatchOf(P, s.id); if (b) data.batch_id = b.id; }
+    if (current && merged.joining_date && merged.joining_date !== current.joining_date) ce_plcScheduleFollowups(P, user, merged.id, merged.joining_date);
+  },
+  beforeInsert: function (P, user, data, merged) {
+    if (merged.joining_date) ce_plcScheduleFollowups(P, user, data.id, merged.joining_date);
+  }
+};
+
+/** Creates (or re-dates) the 3, 6 and 12-month follow-ups that are not done yet. */
+function ce_plcScheduleFollowups(P, user, placementId, joining) {
+  var existing = ce_live(P.store.all('PlacementFollowups')).filter(function (f) { return String(f.placement_id) === String(placementId); });
+  CE_FOLLOWUP_MONTHS.forEach(function (m) {
+    var due = ce_addMonths(joining, m);
+    var cur = existing.filter(function (f) { return Number(f.due_month) === m; })[0];
+    if (cur) { if (!cur.checked_on) P.store.update('PlacementFollowups', cur, { due_date: due, updated_at: P.now(), updated_by: user.email }); return; }
+    var row = { id: P.store.nextId('PFU'), placement_id: placementId, due_month: m, due_date: due, checked_on: '', still_employed: '', salary: '', proof_file_id: '', notes: '' };
+    var st = ce_stamp(P, user.email); Object.keys(st).forEach(function (k) { row[k] = st[k]; });
+    P.store.insert('PlacementFollowups', row);
+  });
+}
+
+function ce_plcFor(P, user, id, op) {
+  ce_require(P, user, 'placements', op || 'view');
+  var p = ce_find(P, 'Placements', id);
+  if (!p || !ce_inScope(P, user, CE_ENTITIES.placements, p)) throw ce_err('not_found', 'Placement not found.');
+  return p;
+}
+
+/** Placement with its follow-ups. */
+function ce_plcDetail(P, user, p) {
+  var pl = ce_plcFor(P, user, p.id);
+  var s = ce_find(P, 'Students', pl.student_id) || {};
+  var b = pl.batch_id ? ce_find(P, 'Batches', pl.batch_id) : null;
+  return {
+    placement: ce_clean(pl), student: { id: s.id, name: s.name, phone: s.phone }, batch: b ? { id: b.id, code: b.code } : null,
+    followups: ce_live(P.store.all('PlacementFollowups')).filter(function (f) { return String(f.placement_id) === String(pl.id); })
+      .sort(function (a, c) { return Number(a.due_month) - Number(c.due_month); }).map(ce_clean)
+  };
+}
+
+/** p: { followup_id, checked_on, still_employed: yes|no, salary, notes } */
+function ce_plcFollowup(P, user, p) {
+  ce_requireAny(P, user, 'placements', ['create', 'edit']);
+  var f = ce_find(P, 'PlacementFollowups', p.followup_id);
+  if (!f) throw ce_err('not_found', 'Follow-up not found.');
+  var pl = ce_plcFor(P, user, f.placement_id);
+  if (isNaN(ce_dateToUTC(p.checked_on))) throw ce_err('validation', 'Enter the date you checked.');
+  if (['yes', 'no'].indexOf(p.still_employed) === -1) throw ce_err('validation', 'Is the person still working there (or still running the business)?');
+  if (p.salary !== undefined && p.salary !== '' && isNaN(Number(p.salary))) throw ce_err('validation', 'Salary must be a number.');
+  P.store.update('PlacementFollowups', f, { checked_on: p.checked_on, still_employed: p.still_employed, salary: p.salary === undefined ? '' : String(p.salary), notes: String(p.notes || '').slice(0, 1000), updated_at: P.now(), updated_by: user.email });
+  if (p.still_employed === 'no' && pl.status !== 'Left') P.store.update('Placements', pl, { status: 'Left', updated_at: P.now(), updated_by: user.email });
+  ce_audit(P, user.email, 'followup', 'placements', pl.id, f.due_month + '-month follow-up: ' + (p.still_employed === 'yes' ? 'still employed' : 'left'));
+  return ce_plcDetail(P, user, { id: pl.id });
+}
+
+/** p: { owner: placement|followup, id, name, mime, data(base64) } — offer letter or salary slip into Drive. */
+function ce_plcUpload(P, user, p) {
+  ce_requireAny(P, user, 'placements', ['create', 'edit']);
+  var mime = String(p.mime || '');
+  if (!/^(application\/pdf|image\/(jpeg|png|webp))$/.test(mime)) throw ce_err('validation', 'Upload a PDF or a photo (JPG or PNG).');
+  var data = String(p.data || '');
+  if (!data || data.length > 7000000) throw ce_err('validation', 'The file is empty or larger than 5 MB.');
+  var f = p.owner === 'followup' ? ce_find(P, 'PlacementFollowups', p.id) : null;
+  var pl = ce_plcFor(P, user, f ? f.placement_id : p.id);
+  var centre = ce_find(P, 'Centres', pl.centre_id) || {};
+  var safe = String(p.name || 'file').replace(/[^\w.\- ]/g, '_').slice(0, 80);
+  var fileId = P.drive.saveFile(['Centres', centre.code || 'NA', 'Placements', pl.student_id], (f ? f.due_month + 'm-proof ' : 'offer ') + safe, mime, data);
+  if (f) P.store.update('PlacementFollowups', f, { proof_file_id: fileId || '', updated_at: P.now(), updated_by: user.email });
+  else P.store.update('Placements', pl, { offer_file_id: fileId || '', updated_at: P.now(), updated_by: user.email });
+  return ce_plcDetail(P, user, { id: pl.id });
+}
+
+function ce_plcFile(P, user, p) {
+  var f = p.owner === 'followup' ? ce_find(P, 'PlacementFollowups', p.id) : null;
+  var pl = ce_plcFor(P, user, f ? f.placement_id : p.id);
+  var fid = f ? f.proof_file_id : pl.offer_file_id;
+  if (!fid) throw ce_err('not_found', 'No file uploaded.');
+  var data = P.drive.readFile(fid);
+  var kind = /^JVBER/.test(data) ? ['pdf', 'application/pdf'] : /^iVBOR/.test(data) ? ['png', 'image/png'] : ['jpg', 'image/jpeg'];
+  return { name: (f ? 'proof-' + f.due_month + 'm-' : 'offer-') + pl.student_id + '.' + kind[0], mime: kind[1], data: data };
+}
+
+/** Follow-ups due (or overdue) within p.days (default 14) that are not recorded yet. */
+function ce_plcDue(P, user, p) {
+  ce_require(P, user, 'placements', 'view');
+  var until = ce_addDays(ce_localToday(P), Number(p.days) || 14);
+  var students = {};
+  ce_live(P.store.all('Students')).forEach(function (s) { students[s.id] = s; });
+  return ce_live(P.store.all('PlacementFollowups')).filter(function (f) { return !f.checked_on && f.due_date <= until; }).map(function (f) {
+    var pl = ce_find(P, 'Placements', f.placement_id);
+    if (!pl || ce_true(pl.is_deleted) || pl.status === 'Left' || !ce_inScope(P, user, CE_ENTITIES.placements, pl)) return null;
+    var s = students[pl.student_id] || {};
+    var r = ce_clean(f);
+    r.student_name = s.name; r.phone = s.phone; r.employer_name = pl.employer_name; r.role = pl.role; r.joining_date = pl.joining_date; r.type = pl.type;
+    return r;
+  }).filter(Boolean).sort(function (a, c) { return String(a.due_date).localeCompare(String(c.due_date)); });
+}
+
+/** Drive with its candidates. */
+function ce_plcDrive(P, user, p) {
+  ce_require(P, user, 'placements', 'view');
+  var d = ce_find(P, 'PlacementDrives', p.id);
+  if (!d || !ce_inScope(P, user, CE_ENTITIES.drives, d)) throw ce_err('not_found', 'Drive not found.');
+  var students = {};
+  ce_live(P.store.all('Students')).forEach(function (s) { students[s.id] = s; });
+  var placed = {};
+  ce_live(P.store.all('Placements')).forEach(function (x) { if (String(x.drive_id) === String(d.id)) placed[x.student_id] = x.id; });
+  var emp = ce_find(P, 'Employers', d.employer_id) || {};
+  return {
+    drive: ce_clean(d), employer: { id: emp.id, name: emp.name },
+    candidates: ce_live(P.store.all('DriveCandidates')).filter(function (c) { return String(c.drive_id) === String(d.id); }).map(function (c) {
+      var s = students[c.student_id] || {}, b = ce_latestBatchOf(P, c.student_id);
+      var r = ce_clean(c); r.name = s.name || c.student_id; r.phone = s.phone || ''; r.batch_code = b ? b.code : ''; r.placement_id = placed[c.student_id] || '';
+      return r;
+    }).sort(function (a, c) { return a.name.localeCompare(c.name); }),
+    stages: CE_CANDIDATE_STAGES, can_edit: ce_canAny(P, user, 'placements', ['create', 'edit'])
+  };
+}
+
+/** p: { id (drive), add: [student_ids], updates: [{ candidate_id, stage, notes }], remove: [candidate_id] } */
+function ce_plcCandidates(P, user, p) {
+  ce_requireAny(P, user, 'placements', ['create', 'edit']);
+  var d = ce_find(P, 'PlacementDrives', p.id);
+  if (!d || !ce_inScope(P, user, CE_ENTITIES.drives, d)) throw ce_err('not_found', 'Drive not found.');
+  var have = {};
+  ce_live(P.store.all('DriveCandidates')).forEach(function (c) { if (String(c.drive_id) === String(d.id)) have[c.student_id] = c; });
+  (p.add || []).forEach(function (sid) {
+    var s = ce_find(P, 'Students', sid);
+    if (!s || !ce_inScope(P, user, CE_ENTITIES.students, s)) throw ce_err('validation', 'Student ' + sid + ' not found.');
+    if (have[sid]) return;
+    var row = { id: P.store.nextId('DCN'), drive_id: d.id, student_id: sid, stage: 'Shortlisted', notes: '' };
+    var st = ce_stamp(P, user.email); Object.keys(st).forEach(function (k) { row[k] = st[k]; });
+    P.store.insert('DriveCandidates', row);
+    have[sid] = row;
+  });
+  (p.updates || []).forEach(function (u) {
+    var c = ce_find(P, 'DriveCandidates', u.candidate_id);
+    if (!c || String(c.drive_id) !== String(d.id)) throw ce_err('validation', 'Candidate not in this drive.');
+    if (u.stage && CE_CANDIDATE_STAGES.indexOf(u.stage) === -1) throw ce_err('validation', 'Unknown stage.');
+    P.store.update('DriveCandidates', c, { stage: u.stage || c.stage, notes: u.notes !== undefined ? String(u.notes).slice(0, 500) : c.notes, updated_at: P.now(), updated_by: user.email });
+  });
+  (p.remove || []).forEach(function (id) {
+    var c = ce_find(P, 'DriveCandidates', id);
+    if (c && String(c.drive_id) === String(d.id)) P.store.update('DriveCandidates', c, { is_deleted: true, updated_at: P.now(), updated_by: user.email });
+  });
+  return ce_plcDrive(P, user, { id: d.id });
+}
+
+/** Outcomes: placement % per batch / course / centre (only batches whose training is over count in the denominator). */
+function ce_plcStats(P, user, p) {
+  ce_require(P, user, 'placements', 'view');
+  var by = ['batch', 'course', 'centre'].indexOf(p.by) !== -1 ? p.by : 'batch';
+  var placements = ce_live(P.store.all('Placements'));
+  var fus = ce_live(P.store.all('PlacementFollowups'));
+  var groups = {};
+  ce_live(P.store.all('Batches')).forEach(function (b) {
+    if (!ce_inScope(P, user, CE_ENTITIES.batches, b) || b.status === 'Cancelled') return;
+    var comp = ce_batchCompletion(P, b);
+    var key = by === 'batch' ? b.id : by === 'course' ? b.course_id : b.centre_id;
+    var g = groups[key] = groups[key] || { key: key, batches: 0, completed: 0, placed: 0, wage: 0, self: 0, appr: 0, salaries: [], fu: { 3: [0, 0], 6: [0, 0], 12: [0, 0] } };
+    g.batches++;
+    var ids = Object.keys(comp.students).filter(function (sid) { return comp.students[sid].completed; });
+    g.completed += ids.length;
+    ids.forEach(function (sid) {
+      var mine = placements.filter(function (x) { return String(x.student_id) === String(sid) && String(x.batch_id) === String(b.id) && x.status !== 'Offered'; });
+      var any = placements.filter(function (x) { return String(x.student_id) === String(sid) && String(x.batch_id) === String(b.id); })[0];
+      if (!any) return;
+      g.placed++;
+      if (any.type === 'Self-employed') g.self++; else if (any.type === 'Apprenticeship') g.appr++; else g.wage++;
+      if (Number(any.salary_monthly)) g.salaries.push(Number(any.salary_monthly));
+      mine.forEach(function (x) {
+        fus.forEach(function (f) {
+          if (String(f.placement_id) !== String(x.id) || !f.checked_on || !g.fu[f.due_month]) return;
+          g.fu[f.due_month][1]++; if (f.still_employed === 'yes') g.fu[f.due_month][0]++;
+        });
+      });
+    });
+  });
+  var label = function (k) {
+    if (by === 'batch') { var b = ce_find(P, 'Batches', k); return b ? b.code : k; }
+    if (by === 'course') { var c = ce_find(P, 'Courses', k); return c ? c.name : k; }
+    var ce = ce_find(P, 'Centres', k); return ce ? ce.code + ' · ' + ce.name : k;
+  };
+  return Object.keys(groups).map(function (k) {
+    var g = groups[k];
+    var pct = function (a) { return a[1] ? Math.round(a[0] * 100 / a[1]) : null; };
+    return { key: k, label: label(k), batches: g.batches, completed: g.completed, placed: g.placed, placed_pct: g.completed ? Math.round(g.placed * 100 / g.completed) : null,
+      wage: g.wage, self: g.self, apprenticeship: g.appr,
+      avg_salary: g.salaries.length ? Math.round(g.salaries.reduce(function (a, b) { return a + b; }, 0) / g.salaries.length) : null,
+      retained_3: pct(g.fu[3]), retained_6: pct(g.fu[6]), retained_12: pct(g.fu[12]) };
+  }).filter(function (r) { return r.completed || r.placed; }).sort(function (a, b) { return String(a.label).localeCompare(String(b.label)); });
+}
+
+/** Placements of a batch, for the Final Report. */
+function ce_plcForReport(P, batchId) {
+  var students = {};
+  ce_live(P.store.all('Students')).forEach(function (s) { students[s.id] = s; });
+  return ce_live(P.store.all('Placements')).filter(function (x) { return String(x.batch_id) === String(batchId); }).map(function (x) {
+    return { name: (students[x.student_id] || {}).name || x.student_id, type: x.type, employer: x.employer_name, role: x.role, salary_monthly: x.salary_monthly, joining_date: x.joining_date, status: x.status };
+  }).sort(function (a, b) { return a.name.localeCompare(b.name); });
+}
+
+/* ====================================================================== */
 /* Router                                                                 */
 /* ====================================================================== */
 function ce_route(P, req) {
@@ -4049,6 +4356,14 @@ function ce_route(P, req) {
     case 'notes.add': return locked(function () { return ce_notesAdd(P, user, p); });
     case 'enquiry.convert': return locked(function () { return ce_enquiryConvert(P, user, p); });
     case 'counts.mine': return ce_myCounts(P, user);
+    case 'plc.detail': return ce_plcDetail(P, user, p);
+    case 'plc.followup': return locked(function () { return ce_plcFollowup(P, user, p); });
+    case 'plc.upload': return locked(function () { return ce_plcUpload(P, user, p); });
+    case 'plc.file': return ce_plcFile(P, user, p);
+    case 'plc.due': return ce_plcDue(P, user, p);
+    case 'plc.drive': return ce_plcDrive(P, user, p);
+    case 'plc.candidates': return locked(function () { return ce_plcCandidates(P, user, p); });
+    case 'plc.stats': return ce_plcStats(P, user, p);
     case 'fb.batch': return ce_fbBatch(P, user, p);
     case 'fb.link': return locked(function () { return ce_fbLink(P, user, p); });
     case 'fb.close': return locked(function () { return ce_fbClose(P, user, p); });

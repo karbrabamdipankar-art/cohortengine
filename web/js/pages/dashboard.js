@@ -1,9 +1,9 @@
 // Dashboard: KPIs, project targets per centre, getting-started checklist, build roadmap.
-import { h, clear, fmtNum, fmtMoney, fmtDate, pill, spinner } from '../ui.js?v=0.11.0';
-import { icon } from '../icons.js?v=0.11.0';
-import { api, DEMO } from '../api.js?v=0.11.0';
-import { state, can, me, setting } from '../state.js?v=0.11.0';
-import { parseTargets } from './projects.js?v=0.11.0';
+import { h, clear, fmtNum, fmtMoney, fmtDate, pill, spinner } from '../ui.js?v=0.12.0';
+import { icon } from '../icons.js?v=0.12.0';
+import { api, DEMO } from '../api.js?v=0.12.0';
+import { state, can, me, setting } from '../state.js?v=0.12.0';
+import { parseTargets } from './projects.js?v=0.12.0';
 
 export const MODULE = 'dashboard';
 
@@ -145,7 +145,7 @@ function roadmap() {
   const phases = [
     { n: 0, title: 'Foundation', text: 'Sign-in, roles, users, centres, projects, settings, audit log.' },
     { n: 1, title: 'Run batches', text: 'Live: students, batches, attendance, photos, daily reports, kits, Final Report, finance, enquiries, tasks, complaints.' },
-    { n: 2, title: 'Outcomes & communication', text: 'Live: assessments & certificates, messages & staff inbox, automatic alerts. Next: feedback, placements, calendar.' },
+    { n: 2, title: 'Outcomes & communication', text: 'Live: assessments & certificates, messages & staff inbox, automatic alerts, feedback, placements. Next: calendar & appointment booking.' },
     { n: 3, title: 'Money & self-service', text: 'Fees, stipends, expenses, student portal, offline mode.' }
   ];
   return h('div', { class: 'card card-pad' },

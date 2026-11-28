@@ -470,7 +470,7 @@ ok(call(TB, 'entity.list', { entity: 'announcements' }).data.every((a) => a.titl
 // ---------- 2c: automatic alerts ----------
 ok(call(M, 'alerts.run', {}).error.code === 'forbidden' && call(M, 'alerts.info').error.code === 'forbidden', 'only Super Admin runs / sees alert settings');
 const ai = call(A, 'alerts.info').data;
-ok(ai.rules.length === 5 && ai.rules.every((r) => r.active) && ai.rules.find((r) => r.key === 'absent_streak').params.days === '2', 'five rules, on by default');
+ok(ai.rules.length === 6 && ai.rules.every((r) => r.active) && ai.rules.find((r) => r.key === 'absent_streak').params.days === '2', 'six rules, on by default');
 P.setClock('2027-01-04T04:00:00Z'); // Monday 09:30 IST
 const al1 = call(A, 'entity.save', { entity: 'students', record: { name: 'Alert One', phone: '9811100001', guardian_name: 'Mother One', guardian_phone: '9811100009', centre_id: shl.id, project_id: prj.id } }).data;
 const al2 = call(A, 'entity.save', { entity: 'students', record: { name: 'Alert Two', phone: '9811100002', centre_id: shl.id, project_id: prj.id } }).data;
@@ -546,6 +546,47 @@ ok(call(A, 'report.data', { batch_id: ba.id }).data.feedback[0].responses === 2,
 ok(call(M, 'msg.preview', { channel: 'whatsapp', body: 'Please answer {feedback_link}', audience: { type: 'batch', batch_id: ba.id } }).data.items[0].body.includes('feedback.html?c=' + lnk.code), '{feedback_link} placeholder');
 call(M, 'fb.close', { link_id: lnk.id });
 ok(call(null, 'public.feedbackSubmit', { code: lnk.code, phone: '9811100001', answers: good }).error.code === 'closed', 'closed link refuses answers');
+
+// ---------- 2e: placements ----------
+call(A, 'entity.save', { entity: 'users', record: { name: 'Placer', email: 'po@x.com', role: 'placement_officer', centre_ids: shl.id } });
+const PO = login('po@x.com');
+const poUser = call(A, 'entity.list', { entity: 'users' }).data.find((u) => u.email === 'po@x.com');
+const emp = call(PO, 'entity.save', { entity: 'employers', record: { name: 'Shillong Retail Pvt Ltd', sector: 'Retail', phone: '98-111 22233' } });
+ok(emp.ok && emp.data.phone === '9811122233' && emp.data.active === true, 'placement officer adds employer');
+ok(/employer/.test(call(PO, 'entity.save', { entity: 'drives', record: { centre_id: shl.id } }).error.message), 'drive needs employer');
+const drv = call(PO, 'entity.save', { entity: 'drives', record: { employer_id: emp.data.id, centre_id: shl.id, title: 'Retail drive', role: 'Sales associate', salary_min: 9000, salary_max: 12000, openings: 10, date: '2027-01-08' } }).data;
+ok(drv.status === 'Planned' && call(TB, 'plc.drive', { id: drv.id }).error.code !== undefined, 'drive created; other centre cannot see it');
+let dv = call(PO, 'plc.candidates', { id: drv.id, add: [sx.id, al1.id, sx.id] }).data;
+ok(dv.candidates.length === 2 && dv.candidates.every((c) => c.stage === 'Shortlisted'), 'candidates shortlisted once each');
+const cz = dv.candidates.find((c) => c.student_id === sx.id);
+dv = call(PO, 'plc.candidates', { id: drv.id, updates: [{ candidate_id: cz.id, stage: 'Selected', notes: 'Good interview' }] }).data;
+ok(dv.candidates.find((c) => c.id === cz.id).stage === 'Selected', 'candidate selected');
+ok(/employer/.test(call(PO, 'entity.save', { entity: 'placements', record: { student_id: sx.id, type: 'Wage employment' } }).error.message), 'wage placement needs employer');
+ok(/business/.test(call(PO, 'entity.save', { entity: 'placements', record: { student_id: al2.id, type: 'Self-employed' } }).error.message), 'self-employed needs a description');
+const plc = call(PO, 'entity.save', { entity: 'placements', record: { student_id: sx.id, employer_id: emp.data.id, drive_id: drv.id, role: 'Sales associate', salary_monthly: 10500, joining_date: '2027-01-15' } });
+ok(plc.ok && plc.data.status === 'Joined' && plc.data.batch_id === bm.id && plc.data.centre_id === shl.id && plc.data.employer_name === 'Shillong Retail Pvt Ltd', 'placement recorded with batch, centre and employer name');
+let pd = call(PO, 'plc.detail', { id: plc.data.id }).data;
+ok(pd.followups.map((f) => f.due_month + ':' + f.due_date).join() === '3:2027-04-15,6:2027-07-15,12:2028-01-15', '3 / 6 / 12-month follow-ups scheduled');
+call(PO, 'entity.save', { entity: 'placements', record: { id: plc.data.id, joining_date: '2027-01-31' } });
+pd = call(PO, 'plc.detail', { id: plc.data.id }).data;
+ok(pd.followups[0].due_date === '2027-04-30' && pd.followups.length === 3, 'follow-ups move with the joining date (month-end safe)');
+ok(call(TB, 'plc.detail', { id: plc.data.id }).ok === false && call(M, 'plc.detail', { id: plc.data.id }).ok && call(V, 'plc.detail', { id: plc.data.id }).ok === false, 'manager of the centre sees it; trainer and other-centre viewer do not');
+pd = call(PO, 'plc.upload', { owner: 'placement', id: plc.data.id, name: 'offer.pdf', mime: 'application/pdf', data: 'JVBERi0xLjQK' }).data;
+ok(pd.placement.offer_file_id && /\.pdf$/.test(call(PO, 'plc.file', { owner: 'placement', id: plc.data.id }).data.name), 'offer letter uploaded and downloadable');
+ok(call(PO, 'plc.upload', { owner: 'placement', id: plc.data.id, name: 'x.exe', mime: 'application/x-msdownload', data: 'AA' }).error.code === 'validation', 'only PDF or photos');
+P.setClock('2027-05-02T05:00:00Z');
+const due = call(PO, 'plc.due', {}).data;
+ok(due.length === 1 && due[0].due_month === 3 && due[0].student_name === 'Zed Complete', '3-month follow-up shows as due');
+const arun = call(A, 'alerts.run', {}).data.fired.filter((f) => f.rule === 'placement_followup');
+ok(arun.length === 1 && P.tables.Tasks.some((t) => /3-month follow-up: Zed Complete/.test(t.title) && t.assignee_user_id === poUser.id), 'alert task goes to the placement officer');
+pd = call(PO, 'plc.followup', { followup_id: due[0].id, checked_on: '2027-05-02', still_employed: 'yes', salary: 11000 }).data;
+ok(pd.followups[0].still_employed === 'yes' && pd.placement.status === 'Joined' && call(PO, 'plc.due', {}).data.length === 0, '3-month check recorded');
+const st1 = call(PO, 'plc.stats', { by: 'batch' }).data.find((r) => r.key === bm.id);
+ok(st1 && st1.completed === 1 && st1.placed === 1 && st1.placed_pct === 100 && st1.avg_salary === 10500 && st1.retained_3 === 100, 'placement % and retention per batch');
+const rpl = call(A, 'report.data', { batch_id: bm.id }).data;
+ok(rpl.placements.length === 1 && rpl.placements[0].employer === 'Shillong Retail Pvt Ltd' && rpl.summary.placed === 1, 'Final Report lists the placement');
+call(PO, 'plc.followup', { followup_id: pd.followups[1].id, checked_on: '2027-07-30', still_employed: 'no', notes: 'Moved to Guwahati' });
+ok(call(PO, 'plc.detail', { id: plc.data.id }).data.placement.status === 'Left', 'left the job: status updated');
 
 // Regression: Phase 0 rules still hold
 ok(/own account/.test(call(A, 'entity.setActive', { entity: 'users', id: meta.me.id, active: false }).error.message), 'cannot deactivate self');

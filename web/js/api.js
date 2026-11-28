@@ -21,7 +21,7 @@ export async function call(action, payload = {}) {
   let res;
   try {
     if (DEMO) {
-      mock = mock || (await import('./mock.js?v=0.11.0'));
+      mock = mock || (await import('./mock.js?v=0.12.0'));
       res = await mock.handle(JSON.parse(JSON.stringify(req)));
     } else {
       // text/plain body = "simple" request, so no CORS preflight against Apps Script.
@@ -136,5 +136,13 @@ export const api = {
   fbBatch: (batch_id) => call('fb.batch', { batch_id, site_url: siteUrl() }),
   fbLink: (payload) => call('fb.link', { site_url: siteUrl(), ...payload }),
   fbClose: (link_id, open) => call('fb.close', { link_id, open, site_url: siteUrl() }),
-  fbOverview: (payload) => call('fb.overview', payload)
+  fbOverview: (payload) => call('fb.overview', payload),
+  plcDetail: (id) => call('plc.detail', { id }),
+  plcFollowup: (payload) => call('plc.followup', payload),
+  plcUpload: (payload) => call('plc.upload', payload),
+  plcFile: (owner, id) => call('plc.file', { owner, id }),
+  plcDue: (payload = {}) => call('plc.due', payload),
+  plcDrive: (id) => call('plc.drive', { id }),
+  plcCandidates: (payload) => call('plc.candidates', payload),
+  plcStats: (payload) => call('plc.stats', payload)
 };
