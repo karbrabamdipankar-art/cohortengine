@@ -1,10 +1,10 @@
 // Messages: compose (WhatsApp click-to-send or email) to a batch, guardians, enquiries or staff;
 // history; templates with {placeholders}; staff inbox (announcements).
-import { h, clear, pill, fmtDate, fmtDateTime, toast, confirmDialog, formDialog, spinner, emptyState, isTrue } from '../ui.js?v=0.19.0';
-import { icon } from '../icons.js?v=0.19.0';
-import { api } from '../api.js?v=0.19.0';
-import { state, can, me, centreOptions, roleLabel, centreCode } from '../state.js?v=0.19.0';
-import { setTopTabs, refreshBadges } from '../shell.js?v=0.19.0';
+import { h, clear, pill, fmtDate, fmtDateTime, toast, confirmDialog, formDialog, spinner, emptyState, isTrue } from '../ui.js?v=0.20.0';
+import { icon } from '../icons.js?v=0.20.0';
+import { api } from '../api.js?v=0.20.0';
+import { state, can, me, centreOptions, roleLabel, centreCode } from '../state.js?v=0.20.0';
+import { setTopTabs, refreshBadges } from '../shell.js?v=0.20.0';
 
 export const MODULE = 'messaging';
 const PLACEHOLDERS = ['first_name', 'name', 'course', 'batch_code', 'venue', 'start_date', 'end_date', 'start_time', 'end_time', 'next_class_date',
@@ -42,7 +42,7 @@ async function compose(body, pre) {
   } catch (e) { clear(body).append(h('div', { class: 'card' }, emptyState('Could not load', e.message))); return; }
   batches = batches.filter((b) => b.status !== 'Cancelled').sort((a, b) => String(b.start_date).localeCompare(String(a.start_date)));
   tpls = tpls.filter((t) => isTrue(t.active) || t.active === true);
-  const isBoss = ['super_admin', 'centre_manager'].includes(me().role);
+  const isBoss = ['super_admin', 'founder_ceo', 'centre_manager'].includes(me().role);
   let channel = 'whatsapp';
   const st = { type: pre[0] === 'students' ? 'students' : 'batch', batch_id: pre[0] === 'batch' ? pre[1] : (batches[0]?.id || ''), who: 'students', ids: pre[0] === 'students' ? pre.slice(1) : [], stage: '', centre_id: '', role: '' };
 
@@ -248,7 +248,7 @@ async function inbox(body) {
   body.append(h('div', { class: 'card card-pad' }, spinner(), ' Loading…'));
   let rows;
   try { rows = await api.annList(); } catch (e) { clear(body).append(h('div', { class: 'card' }, emptyState('Could not load', e.message))); return; }
-  const canPost = ['super_admin', 'centre_manager'].includes(me().role) && can(MODULE, 'create');
+  const canPost = ['super_admin', 'founder_ceo', 'centre_manager'].includes(me().role) && can(MODULE, 'create');
   async function post() {
     const isAdmin = me().role === 'super_admin';
     const v = await formDialog({

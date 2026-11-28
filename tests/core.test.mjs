@@ -43,7 +43,9 @@ const added = ce_seed(P, {
     { name: 'Trainer A', email: 'ta@x.com', role: 'trainer', centres: ['SHL'], trainer: true },
     { name: 'Trainer B', email: 'tb@x.com', role: 'trainer', centres: ['TUR'], trainer: true },
     { name: 'Couns', email: 'c@x.com', role: 'counsellor', centres: ['SHL'] },
-    { name: 'View', email: 'v@x.com', role: 'viewer', centres: ['TUR'] }
+    { name: 'View', email: 'v@x.com', role: 'viewer', centres: ['TUR'] },
+    { name: 'Acc', email: 'acc@x.com', role: 'accounts', centres: ['SHL'] },
+    { name: 'Founder', email: 'ceo@x.com', role: 'founder_ceo' }
   ]
 });
 ok(added.includes('course JRES-15') && added.includes('project JRP-2026'), 'seed adds course + project');
@@ -51,7 +53,7 @@ ok(ce_seed(P, { adminEmail: 'boss@x.com' }).length === 0, 'seed is idempotent');
 
 const call = (token, action, payload) => ce_handle(P, { action, token, payload });
 const login = (email) => call(null, 'auth.login', { email }).data.token;
-const A = login('boss@x.com'), M = login('mgr@x.com'), TA = login('ta@x.com'), TB = login('tb@x.com'), C = login('c@x.com'), V = login('v@x.com');
+const A = login('boss@x.com'), M = login('mgr@x.com'), TA = login('ta@x.com'), TB = login('tb@x.com'), C = login('c@x.com'), V = login('v@x.com'), AC = login('acc@x.com'), F = login('ceo@x.com');
 
 const meta = call(A, 'meta.get').data;
 const shl = meta.centres.find((c) => c.code === 'SHL'), tur = meta.centres.find((c) => c.code === 'TUR');
@@ -173,25 +175,25 @@ const reg = call(A, 'batch.register', { batch_id: b1.data.id }).data;
 ok(reg.sessions.length === 14 && reg.students.every((r) => r.pct === 100) && reg.min_pct === 80, 'register: everyone 100% after correction');
 
 // ---------- 1c: kits, stock, external results, support, follow-ups ----------
-const kb = call(TA, 'kit.batch', { batch_id: b1.data.id }).data;
+const kb = call(AC, 'kit.batch', { batch_id: b1.data.id }).data;
 ok(kb.kit.length === 9 && kb.students.length === 3 && kb.can_issue && kb.stock.every((s) => s.balance === 0), 'kit view: 9 items, no stock yet');
-const noStock = call(TA, 'kit.issue', { batch_id: b1.data.id, student_ids: [s1.data.id] });
+const noStock = call(AC, 'kit.issue', { batch_id: b1.data.id, student_ids: [s1.data.id] });
 ok(noStock.error.code === 'stock' && /Bookmark \(have 0, need 2\)/.test(noStock.error.message), 'issue blocked without stock');
 ok(call(TA, 'stock.move', { centre_id: shl.id, items: [{ name: 'Pen', qty: 5 }] }).error.code === 'forbidden', 'trainer cannot receive stock');
 const kitNames = kb.kit.map((k) => k.name);
-const recv = call(M, 'stock.move', { centre_id: shl.id, type: 'received', items: kitNames.map((n) => ({ name: n, qty: 40 })), note: 'Delivery 1' });
-ok(recv.ok && recv.data.balances.find((b) => b.item === 'Bookmark').balance === 40, 'manager receives stock');
-ok(call(M, 'stock.move', { centre_id: tur.id, items: [{ name: 'Pen', qty: 1 }] }).error.code === 'validation', 'manager cannot stock another centre');
-ok(/Explain/.test(call(M, 'stock.move', { centre_id: shl.id, type: 'adjustment', items: [{ name: 'Pen', qty: -1 }] }).error.message), 'adjustment needs note');
-ok(/Signature missing/.test(call(TA, 'kit.issue', { batch_id: b1.data.id, student_ids: [s1.data.id], ack_type: 'signature' }).error.message), 'signature required when chosen');
-const sig = call(TA, 'kit.issue', { batch_id: b1.data.id, student_ids: [s1.data.id], ack_type: 'signature', ack_data: 'data:image/png;base64,AAAA' }).data;
+const recv = call(AC, 'stock.move', { centre_id: shl.id, type: 'received', items: kitNames.map((n) => ({ name: n, qty: 40 })), note: 'Delivery 1' });
+ok(recv.ok && recv.data.balances.find((b) => b.item === 'Bookmark').balance === 40, 'accounts receives stock');
+ok(call(AC, 'stock.move', { centre_id: tur.id, items: [{ name: 'Pen', qty: 1 }] }).error.code === 'validation', 'accounts cannot stock a centre outside its list');
+ok(/Explain/.test(call(AC, 'stock.move', { centre_id: shl.id, type: 'adjustment', items: [{ name: 'Pen', qty: -1 }] }).error.message), 'adjustment needs note');
+ok(/Signature missing/.test(call(AC, 'kit.issue', { batch_id: b1.data.id, student_ids: [s1.data.id], ack_type: 'signature' }).error.message), 'signature required when chosen');
+const sig = call(AC, 'kit.issue', { batch_id: b1.data.id, student_ids: [s1.data.id], ack_type: 'signature', ack_data: 'data:image/png;base64,AAAA' }).data;
 ok(sig.students.find((s) => s.student_id === s1.data.id).kit.status === 'issued' && sig.stock.find((s) => s.name === 'Bookmark').balance === 38, 'kit issued with signature, stock reduced');
-ok(/already received/.test(call(TA, 'kit.issue', { batch_id: b1.data.id, student_ids: [s1.data.id] }).error.message), 'no double issue');
-ok(/one student/.test(call(TA, 'kit.issue', { batch_id: b1.data.id, student_ids: [s2.id, s3.id], ack_type: 'signature', ack_data: 'data:image/png;base64,A' }).error.message), 'signature is per student');
-call(TA, 'kit.issue', { batch_id: b1.data.id, student_ids: [s2.id] });
-const ni = call(TA, 'kit.notIssued', { batch_id: b1.data.id, student_id: s3.id, reason: 'Dropped out before kit day' }).data;
+ok(/already received/.test(call(AC, 'kit.issue', { batch_id: b1.data.id, student_ids: [s1.data.id] }).error.message), 'no double issue');
+ok(/one student/.test(call(AC, 'kit.issue', { batch_id: b1.data.id, student_ids: [s2.id, s3.id], ack_type: 'signature', ack_data: 'data:image/png;base64,A' }).error.message), 'signature is per student');
+call(AC, 'kit.issue', { batch_id: b1.data.id, student_ids: [s2.id] });
+const ni = call(AC, 'kit.notIssued', { batch_id: b1.data.id, student_id: s3.id, reason: 'Dropped out before kit day' }).data;
 ok(ni.students.find((s) => s.student_id === s3.id).kit.status === 'not_issued', 'not-issued reason recorded');
-ok(call(TB, 'kit.batch', { batch_id: b1.data.id }).error.code === 'not_found', 'other trainer cannot see kits');
+ok(call(TB, 'kit.batch', { batch_id: b1.data.id }).error.code === 'forbidden' && call(TA, 'kit.batch', { batch_id: b1.data.id }).error.code === 'forbidden' && call(M, 'stock.move', { centre_id: shl.id, items: [{ name: 'Pen', qty: 1 }] }).error.code === 'forbidden', 'trainers and centre managers have no kits & inventory access');
 
 const ext = call(A, 'external.batch', { batch_id: b1.data.id }).data;
 ok(ext.items.length === 2 && ext.items[0].name === 'Job Affinity Test' && ext.items[1].kind === 'course', 'external items from course');
@@ -650,8 +652,8 @@ ok(xfa.gross === 6000 && xfa.schedule[1].due_date === '2027-06-11' && xfa.state 
 xfa = call(ACC, 'fee.discount', { id: xfa.id, amount: 1000, reason: 'Scholarship (BPL)' }).data;
 ok(xfa.discount_status === 'pending' && xfa.net === 6000, 'discount waits for approval');
 ok(call(ACC, 'fee.discountDecide', { id: xfa.id, approve: true }).error.code === 'forbidden', 'accounts cannot approve');
-xfa = call(M, 'fee.discountDecide', { id: xfa.id, approve: true }).data;
-ok(xfa.net === 5000 && xfa.overdue === 2500 && xfa.discount_approved_by === 'mgr@x.com', 'approved discount scales the instalments');
+xfa = call(F, 'fee.discountDecide', { id: xfa.id, approve: true }).data;
+ok(xfa.net === 5000 && xfa.overdue === 2500 && xfa.discount_approved_by === 'ceo@x.com', 'approved discount scales the instalments');
 ok(/more than the balance/.test(call(ACC, 'fee.pay', { id: xfa.id, amount: 6000, date: '2027-06-05', mode: 'Cash' }).error.message), 'cannot take more than the balance');
 ok(/reference/.test(call(ACC, 'fee.pay', { id: xfa.id, amount: 100, date: '2027-06-05', mode: 'UPI' }).error.message), 'UPI needs a reference');
 ok(/future/.test(call(ACC, 'fee.pay', { id: xfa.id, amount: 100, date: '2027-06-06', mode: 'Cash' }).error.message), 'no future-dated receipts');
@@ -664,7 +666,7 @@ ok(xfa.pending_refund === 500 && xfa.balance === 1500, 'refund requested, not ye
 ok(/at most what was paid/.test(call(ACC, 'fee.refund', { id: xfa.id, amount: 3500, reason: 'x' }).error.message), 'refund limited to what was paid');
 const xrq = xfa.receipts.find((r) => r.kind === 'refund');
 ok(call(ACC, 'fee.refundDecide', { receipt_id: xrq.id, approve: true }).error.code === 'forbidden', 'accounts cannot approve refunds');
-xfa = call(M, 'fee.refundDecide', { receipt_id: xrq.id, approve: true, reference: 'NEFT99' }).data;
+xfa = call(F, 'fee.refundDecide', { receipt_id: xrq.id, approve: true, reference: 'NEFT99' }).data;
 ok(xfa.balance === 2000 && xfa.receipts.find((r) => r.id === xrq.id).receipt_no === 'BEG-RCPT/2027-28/R0001', 'approved refund numbered separately');
 ok(call(ACC, 'fee.pay', { id: xfa.id, amount: 100, date: '2027-06-05', mode: 'Cash' }).data.receipt.receipt_no === 'BEG-RCPT/2027-28/0003', 'payment numbers have no gaps');
 const xr3 = call(ACC, 'fee.detail', { id: xfa.id }).data.receipts.find((r) => r.receipt_no.endsWith('/0003'));
@@ -700,8 +702,8 @@ ok(call(ACC, 'stp.action', { id: s_run.id, action: 'approve' }).error.code === '
 s_run = call(ACC, 'stp.action', { id: s_run.id, action: 'submit' }).data;
 ok(s_run.status === 'Submitted' && call(ACC, 'stp.calc', { batch_id: s_bs.id, period: '2027-07' }).error.code === 'validation', 'submitted month is locked');
 ok(call(ACC, 'stp.pay', { id: s_run.id, paid_on: '2027-08-01', mode: 'Bank transfer', reference: 'X' }).error.code === 'validation', 'cannot pay before approval');
-s_run = call(M, 'stp.action', { id: s_run.id, action: 'approve' }).data;
-ok(s_run.status === 'Approved' && s_run.lines.find((l) => l.student_id === s_sp1.id).status === 'Approved' && s_run.totals.unpaid === 400, 'manager approves');
+s_run = call(F, 'stp.action', { id: s_run.id, action: 'approve' }).data;
+ok(s_run.status === 'Approved' && s_run.lines.find((l) => l.student_id === s_sp1.id).status === 'Approved' && s_run.totals.unpaid === 400, 'founder approves');
 const s_sheet = call(ACC, 'stp.bankSheet', { id: s_run.id }).data;
 ok(s_sheet.rows.length === 1 && s_sheet.rows[0].account === '123456789012' && s_sheet.rows[0].ifsc === 'SBIN0000001' && P.tables.AuditLog.some((a) => /bank sheet/.test(a.summary)), 'bank sheet with full account numbers, audited');
 ok(call(V, 'stp.bankSheet', { id: s_run.id }).ok === false, 'viewer cannot download bank details');
@@ -711,12 +713,12 @@ ok(s_run.status === 'Paid' && s_run.lines.find((l) => l.student_id === s_sp1.id)
 P.setClock('2027-08-06T05:00:00Z');
 let s_aug = call(ACC, 'stp.calc', { batch_id: s_bs.id, period: '2027-08' }).data;
 ok(s_aug.lines.find((l) => l.student_id === s_sp1.id).amount === 400 && s_aug.lines.find((l) => l.student_id === s_sp2.id).reason === 'Bank account / IFSC missing', 'August: attendance fine, bank still missing');
-s_aug = call(M, 'stp.action', { id: s_aug.id, action: 'withhold', line_id: s_aug.lines.find((l) => l.student_id === s_sp1.id).id, reason: 'Documents pending' }).data;
+s_aug = call(F, 'stp.action', { id: s_aug.id, action: 'withhold', line_id: s_aug.lines.find((l) => l.student_id === s_sp1.id).id, reason: 'Documents pending' }).data;
 ok(s_aug.lines.find((l) => l.student_id === s_sp1.id).status === 'Withheld' && s_aug.totals.amount === 0, 'stipend withheld with reason');
-s_aug = call(M, 'stp.action', { id: s_aug.id, action: 'release', line_id: s_aug.lines.find((l) => l.student_id === s_sp1.id).id }).data;
+s_aug = call(F, 'stp.action', { id: s_aug.id, action: 'release', line_id: s_aug.lines.find((l) => l.student_id === s_sp1.id).id }).data;
 ok(s_aug.lines.find((l) => l.student_id === s_sp1.id).status === 'Pending', 'released again');
 call(ACC, 'stp.action', { id: s_aug.id, action: 'submit' });
-ok(call(ACC, 'stp.action', { id: s_aug.id, action: 'approve' }).error.code === 'forbidden' && call(M, 'stp.action', { id: s_aug.id, action: 'reject', reason: 'Check dates' }).data.status === 'Draft', 'rejected back to draft');
+ok(call(ACC, 'stp.action', { id: s_aug.id, action: 'approve' }).error.code === 'forbidden' && call(F, 'stp.action', { id: s_aug.id, action: 'reject', reason: 'Check dates' }).data.status === 'Draft', 'rejected back to draft');
 const s_reg = call(ACC, 'stp.register', { from: '2027-07', to: '2027-08' }).data;
 ok(s_reg.length === 4 && s_reg.filter((l) => l.status === 'Paid').length === 1 && s_reg[0].period === '2027-07', 'stipend register across months');
 ok(call(ACC, 'stp.runs', { batch_id: s_bs.id }).data.map((r) => r.period + ':' + r.status).join() === '2027-08:Draft,2027-07:Paid', 'runs list');
@@ -730,15 +732,16 @@ ok(ex1.ok && ex1.data.status === 'Submitted' && ex1.data.centre_id === shl.id &&
 ok(/future/.test(call(ACC, 'entity.save', { entity: 'expenses', record: { batch_id: bm.id, category: 'Travel', amount: 10, date: '2027-09-01', description: 'x' } }).error.message), 'no future-dated expenses');
 ok(/category/.test(call(ACC, 'entity.save', { entity: 'expenses', record: { batch_id: bm.id, category: 'Fun', amount: 10, date: '2027-08-05', description: 'x' } }).error.message), 'category must be from the list');
 ok(call(ACC, 'exp.decide', { ids: [ex1.data.id], approve: true }).error.code === 'forbidden', 'accounts cannot approve');
-const exM = call(M, 'entity.save', { entity: 'expenses', record: { centre_id: shl.id, category: 'Utilities', amount: 800, date: '2027-08-04', description: 'Electricity, August' } }).data;
-ok(call(M, 'exp.decide', { ids: [exM.id], approve: true }).error.code === 'forbidden' && call(A, 'exp.decide', { ids: [exM.id], approve: true }).ok, 'nobody approves their own expense (Super Admin excepted)');
-ok(/reason/.test(call(M, 'exp.decide', { ids: [ex1.data.id], approve: false }).error.message), 'rejecting needs a reason');
-call(M, 'exp.decide', { ids: [ex1.data.id], approve: false, reason: 'Attach the bill' });
+const exM = call(F, 'entity.save', { entity: 'expenses', record: { centre_id: shl.id, category: 'Utilities', amount: 800, date: '2027-08-04', description: 'Electricity, August' } }).data;
+ok(call(M, 'entity.save', { entity: 'expenses', record: { centre_id: shl.id, category: 'Utilities', amount: 1, date: '2027-08-04', description: 'x' } }).error.code === 'forbidden' && call(M, 'stp.runs', { batch_id: s_bs.id }).error.code === 'forbidden' && call(M, 'fee.dues', {}).error.code === 'forbidden', 'centre manager has no money access');
+ok(call(F, 'exp.decide', { ids: [exM.id], approve: true }).error.code === 'forbidden' && call(A, 'exp.decide', { ids: [exM.id], approve: true }).ok, 'nobody approves their own expense (Super Admin excepted)');
+ok(/reason/.test(call(F, 'exp.decide', { ids: [ex1.data.id], approve: false }).error.message), 'rejecting needs a reason');
+call(F, 'exp.decide', { ids: [ex1.data.id], approve: false, reason: 'Attach the bill' });
 ok(call(ACC, 'entity.save', { entity: 'expenses', record: { id: ex1.data.id, description: 'Practice files and pens (bill attached)' } }).data.status === 'Submitted', 'fixing a rejected expense resubmits it');
 const exUp = call(ACC, 'exp.upload', { id: ex1.data.id, name: 'bill.pdf', mime: 'application/pdf', data: 'JVBERi0xLjQK' }).data;
 ok(exUp.bill_file_id && P.drive.files[exUp.bill_file_id].path === 'Centres/SHL/Expenses/2027-28' && /\.pdf$/.test(call(ACC, 'exp.file', { id: ex1.data.id }).data.name), 'bill stored in Drive by year');
 ok(/approved before/.test(call(ACC, 'exp.paid', { ids: [ex1.data.id], paid_on: '2027-08-06', mode: 'UPI', reference: 'U1' }).error.message), 'pay only after approval');
-call(M, 'exp.decide', { ids: [ex1.data.id], approve: true });
+call(F, 'exp.decide', { ids: [ex1.data.id], approve: true });
 ok(/reference/.test(call(ACC, 'exp.paid', { ids: [ex1.data.id], paid_on: '2027-08-06', mode: 'UPI' }).error.message), 'payment reference needed');
 ok(call(ACC, 'exp.paid', { ids: [ex1.data.id], paid_on: '2027-08-06', mode: 'UPI', reference: 'UPI55' }).data.updated === 1, 'expense paid');
 ok(/cannot be changed/.test(call(ACC, 'entity.save', { entity: 'expenses', record: { id: ex1.data.id, amount: 1 } }).error.message) && /cannot be deleted/.test(call(ACC, 'entity.delete', { entity: 'expenses', id: ex1.data.id }).error.message), 'paid expense is locked');
@@ -841,6 +844,38 @@ ok(call(V, 'rpt.exported', { key: 'enrolment', format: 'xlsx' }).error.code === 
 ok(call(M, 'rpt.exported', { key: 'enrolment', format: 'pdf', filters_text: 'Centre: SHL' }).ok, 'manager export is allowed');
 const rAud = call(A, 'rpt.run', { key: 'audit', options: { user: 'mgr@' } }).data;
 ok(rAud.tables[0].rows[0].action === 'export' && /Enrolment vs target downloaded as PDF/.test(rAud.tables[0].rows[0].summary), 'exports are written to the audit log');
+
+// ---------- Projects & money locked to Super Admin, Founder & CEO, Accounts ----------
+{
+  const MONEY = ['projects', 'finance', 'inventory', 'fees', 'stipends', 'expenses'];
+  const pm = (t) => call(t, 'meta.get').data.permissions;
+  ok([M, TA, C, V].every((t) => MONEY.every((k) => !pm(t)[k].view)), 'other roles see no Projects & money module');
+  ok(MONEY.every((k) => pm(F)[k].view && pm(F)[k].create && pm(AC)[k].view), 'Founder & CEO and Accounts keep them');
+  // Even if the permission table says yes, the lock wins (old live rows, a hand-edited sheet).
+  P.tables.Roles.filter((r) => r.role === 'centre_manager' && r.module === 'fees').forEach((r) => { r.can_view = true; });
+  if (!P.tables.Roles.some((r) => r.role === 'centre_manager' && r.module === 'fees' && !r.is_deleted)) P.tables.Roles.push({ id: 'ROLX', role: 'centre_manager', module: 'fees', can_view: true });
+  ok(!pm(M).fees.view && call(M, 'fee.dues', {}).error.code === 'forbidden', 'a stray table row does not reopen money for a centre manager');
+  const rg = call(A, 'roles.get').data;
+  ok(rg.roles.some((r) => r.key === 'founder_ceo' && r.label === 'Founder & CEO') && rg.money_roles.join() === 'super_admin,founder_ceo,accounts', 'roles list has Founder & CEO and the money roles');
+  const mx = { centre_manager: { finance: { view: true, edit: true } }, founder_ceo: { finance: { view: true, create: true, edit: true, delete: true, export: true } } };
+  const after = call(A, 'roles.saveMatrix', { matrix: mx }).data.matrix;
+  ok(!after.centre_manager.finance?.view && after.founder_ceo.finance.view, 'saving the table cannot give a money module to a centre manager');
+  ok(call(F, 'finance.overview', { project_id: prj.id }).ok && call(M, 'finance.overview', { project_id: prj.id }).error.code === 'forbidden', 'finance overview: founder yes, manager no');
+  ok(call(F, 'rpt.catalog', {}).data.reports.some((r) => r.key === 'fees') && !call(M, 'rpt.catalog', {}).data.reports.some((r) => ['fees', 'stipends', 'costs', 'inventory'].includes(r.key)), 'money reports follow the lock');
+}
+
+// ---------- Daily reports & photos list ----------
+{
+  const dl = call(A, 'daily.log', { from: '2026-12-01', to: '2026-12-01' }).data;
+  const r1 = dl.rows.find((r) => r.report === 'submitted');
+  ok(r1 && r1.summary === 'Covered units 1 and 2' && r1.units === 2 && r1.photos >= 1 && r1.thumbs.length >= 1 && r1.trainer, 'daily log row: report, units, photos, trainer');
+  ok(call(A, 'daily.log', { from: '2026-12-01', to: '2026-12-01', status: 'pending' }).data.rows.every((r) => r.report !== 'submitted'), 'filter: not submitted');
+  ok(call(TB, 'daily.log', { from: '2026-12-01', to: '2026-12-01' }).data.rows.every((r) => r.batch_id !== r1.batch_id), 'other trainer does not see the batch');
+  ok(call(TA, 'daily.log', { from: '2026-12-01', to: '2026-12-01' }).data.rows.some((r) => r.session_id === r1.session_id), 'own trainer sees it');
+  ok(/after the end/.test(call(A, 'daily.log', { from: '2026-12-05', to: '2026-12-01' }).error.message), 'date order checked');
+  ok(call(C, 'daily.log', {}).error.code === 'forbidden', 'counsellor has no daily reports access');
+  ok(call(A, 'daily.log', { from: '2026-11-01', to: '2099-01-01' }).data.to === call(A, 'daily.log', {}).data.today, 'future end date clipped to today');
+}
 
 // Regression: Phase 0 rules still hold
 ok(/own account/.test(call(A, 'entity.setActive', { entity: 'users', id: meta.me.id, active: false }).error.message), 'cannot deactivate self');

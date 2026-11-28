@@ -1,11 +1,11 @@
 // Attendance & daily training: day board (#/attendance) and the day screen (#/attendance/<sessionId>)
 // with trainer check-in, one-tap attendance, stamped class photos and the daily report.
-import { h, clear, pill, fmtDate, fmtDateTime, toast, confirmDialog, spinner, emptyState } from '../ui.js?v=0.19.0';
-import { icon } from '../icons.js?v=0.19.0';
-import { api, DEMO } from '../api.js?v=0.19.0';
-import { state, centreCode, me } from '../state.js?v=0.19.0';
-import { setTopTabs } from '../shell.js?v=0.19.0';
-import { getPosition, processPhoto, stampLines } from '../photo.js?v=0.19.0';
+import { h, clear, pill, fmtDate, fmtDateTime, toast, confirmDialog, spinner, emptyState } from '../ui.js?v=0.20.0';
+import { icon } from '../icons.js?v=0.20.0';
+import { api, DEMO } from '../api.js?v=0.20.0';
+import { state, centreCode, me } from '../state.js?v=0.20.0';
+import { setTopTabs } from '../shell.js?v=0.20.0';
+import { getPosition, processPhoto, stampLines } from '../photo.js?v=0.20.0';
 
 export const MODULE = 'attendance';
 const LABEL = { P: 'Present', A: 'Absent', L: 'Late' };
@@ -30,6 +30,7 @@ export function mount(view, args) {
 /* Day board                                                              */
 /* ====================================================================== */
 async function board(view) {
+  sessionStorage.setItem('ce_day_back', '#/attendance');
   boardDate = boardDate || istToday();
   const dateInput = h('input', { type: 'date', class: 'input', value: boardDate, style: { width: '170px' }, onchange: (e) => { boardDate = e.target.value || istToday(); board(clear(view)); } });
   const go = (n) => { boardDate = shiftDate(boardDate, n); board(clear(view)); };
@@ -111,7 +112,7 @@ async function dayScreen(view, sessionId) {
     const isToday = String(s.date).slice(0, 10) === d.today;
     clear(wrap).append(
       h('div', { class: 'page-head', style: { marginTop: '4px' } },
-        h('a', { class: 'btn btn-ghost', href: '#/attendance' }, '‹ Day board'),
+        sessionStorage.getItem('ce_day_back') === '#/daily' ? h('a', { class: 'btn btn-ghost', href: '#/daily' }, '‹ Daily reports') : h('a', { class: 'btn btn-ghost', href: '#/attendance' }, '‹ Day board'),
         h('h1', { class: 'page-title' }, `${d.batch.code} · Day ${s.day_no} of ${d.days}`),
         h('div', { class: 'page-sub' }, `${longDate(String(s.date).slice(0, 10))}${s.start_time ? ' · ' + s.start_time + '–' + s.end_time : ''} · ${d.centre.code} ${d.centre.name}${d.batch.venue ? ' · ' + d.batch.venue : ''}`)),
       d._offline ? h('div', { class: 'offline-note' }, 'No internet: showing the copy saved on this device. Attendance, photos and the report you add now are kept here and sent later.') : null,

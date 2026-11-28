@@ -1,14 +1,14 @@
 // App shell: sidebar (labels → icon rail → drawer), top bar, profile menu.
-import { h, clear, avatar } from './ui.js?v=0.19.0';
-import { icon } from './icons.js?v=0.19.0';
-import { state, can, me, roleLabel } from './state.js?v=0.19.0';
-import { DEMO, api } from './api.js?v=0.19.0';
-import * as offline from './offline.js?v=0.19.0';
+import { h, clear, avatar } from './ui.js?v=0.20.0';
+import { icon } from './icons.js?v=0.20.0';
+import { state, can, me, roleLabel } from './state.js?v=0.20.0';
+import { DEMO, api } from './api.js?v=0.20.0';
+import * as offline from './offline.js?v=0.20.0';
 
 /** Modules that have a real page in this build. Everything else shows "coming soon". */
 export const BUILT = {
   dashboard: '#/dashboard', students: '#/students', courses: '#/courses', batches: '#/batches', trainers: '#/trainers',
-  attendance: '#/attendance', daily_reports: '#/attendance', inventory: '#/inventory', finance: '#/finance',
+  attendance: '#/attendance', daily_reports: '#/daily', inventory: '#/inventory', finance: '#/finance',
   projects: '#/projects', centres: '#/centres', users: '#/users', settings: '#/settings', audit: '#/audit',
   enquiries: '#/enquiries', tasks: '#/tasks', complaints: '#/complaints', assessments: '#/assessments', messaging: '#/messaging', feedback: '#/feedback', placements: '#/placements', calendar: '#/calendar', fees: '#/fees', stipends: '#/stipends', expenses: '#/expenses', reports: '#/reports'
 };

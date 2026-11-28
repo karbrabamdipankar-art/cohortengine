@@ -1,8 +1,8 @@
 // Stipends for one batch and month: calculate from attendance → submit → approve → pay; bank sheet.
-import { h, clear, pill, fmtDate, toast, formDialog, spinner, emptyState } from '../ui.js?v=0.19.0';
-import { api } from '../api.js?v=0.19.0';
-import { state } from '../state.js?v=0.19.0';
-import { inr } from '../bill.js?v=0.19.0';
+import { h, clear, pill, fmtDate, toast, formDialog, spinner, emptyState } from '../ui.js?v=0.20.0';
+import { api } from '../api.js?v=0.20.0';
+import { state } from '../state.js?v=0.20.0';
+import { inr } from '../bill.js?v=0.20.0';
 
 export const RUN_PILL = { Draft: 'grey', Submitted: 'orange', Approved: 'blue', Paid: 'green' };
 const LINE_PILL = { Pending: 'grey', Approved: 'blue', Paid: 'green', Withheld: 'red', 'Not eligible': 'grey' };
@@ -63,7 +63,7 @@ export function runView(box, run, onChange) {
         } }, 'Send back') : null,
         run.status === 'Approved' && run.can_bank_sheet ? h('button', { class: 'btn btn-light', onclick: bankSheet }, 'Download bank sheet (CSV)') : null,
         run.status === 'Approved' && run.can_edit ? h('button', { class: 'btn btn-green', onclick: pay }, 'Mark as paid') : null,
-        run.status === 'Submitted' && !run.can_approve ? h('span', { class: 'muted' }, 'Waiting for a Centre Manager or the Super Admin to approve.') : null));
+        run.status === 'Submitted' && !run.can_approve ? h('span', { class: 'muted' }, 'Waiting for the Founder & CEO or the Super Admin to approve.') : null));
   }
   draw();
 }

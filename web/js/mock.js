@@ -1,11 +1,12 @@
 // DEMO MODE back end: runs the shared core (core.gen.js) against browser localStorage.
 // Used automatically when config.js has no API_URL. Nothing leaves the browser.
-import { ce_handle, ce_seed, CE_SCHEMA, CE_ROLES } from './core.gen.js?v=0.19.0';
+import { ce_handle, ce_seed, CE_SCHEMA, CE_ROLES } from './core.gen.js?v=0.20.0';
 
 const KEY = 'ce_demo_db_v2';
 
 const DEMO_USERS = [
-  { name: 'Demo Admin', email: 'admin@demo.cohortengine', role: 'super_admin', designation: 'Founder & CEO' },
+  { name: 'Demo Admin', email: 'admin@demo.cohortengine', role: 'super_admin', designation: 'Programme Director' },
+  { name: 'Demo Founder', email: 'ceo@demo.cohortengine', role: 'founder_ceo', designation: 'Founder & CEO' },
   { name: 'Riya Centre Manager', email: 'manager@demo.cohortengine', role: 'centre_manager', designation: 'Centre Coordinator', centres: ['SHL', 'SOH'] },
   { name: 'Arjun Trainer', email: 'trainer@demo.cohortengine', role: 'trainer', designation: 'Trainer', centres: ['SHL'], trainer: true },
   { name: 'Meena Accounts', email: 'accounts@demo.cohortengine', role: 'accounts', designation: 'Accounts Officer' },

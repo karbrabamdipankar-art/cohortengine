@@ -1,9 +1,9 @@
 // Generic list page: header + search + chips + table card, records open in a slide-over form.
-import { h, clear, openPanel, closePanel, skeletonRows, emptyState, toast, confirmDialog, spinner } from './ui.js?v=0.19.0';
-import { icon } from './icons.js?v=0.19.0';
-import { api } from './api.js?v=0.19.0';
-import { can } from './state.js?v=0.19.0';
-import { buildForm } from './form.js?v=0.19.0';
+import { h, clear, openPanel, closePanel, skeletonRows, emptyState, toast, confirmDialog, spinner } from './ui.js?v=0.20.0';
+import { icon } from './icons.js?v=0.20.0';
+import { api } from './api.js?v=0.20.0';
+import { can } from './state.js?v=0.20.0';
+import { buildForm } from './form.js?v=0.20.0';
 
 /**
  * cfg: {

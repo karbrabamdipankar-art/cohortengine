@@ -1,17 +1,17 @@
 // Batches: create, allot trainers and students, generate and adjust the day-by-day schedule.
-import { h, clear, pill, fmtDate, toast, confirmDialog, formDialog, spinner, emptyState } from '../ui.js?v=0.19.0';
-import { icon } from '../icons.js?v=0.19.0';
-import { mountList } from '../listPage.js?v=0.19.0';
-import { api } from '../api.js?v=0.19.0';
-import { buildForm } from '../form.js?v=0.19.0';
-import { state, can, listOptions, centreCode, centreOptions, projectOptions, courseOptions, trainerOptions, trainerName, courseName } from '../state.js?v=0.19.0';
-import { kitsTab, resultsTab, peopleTab } from './batchOutcomes.js?v=0.19.0';
-import { assessTab, certTab } from './batchAssess.js?v=0.19.0';
-import { feedbackTab } from './batchFeedback.js?v=0.19.0';
-import { feesTab } from './feeAccount.js?v=0.19.0';
-import { stipendsTab } from './batchStipends.js?v=0.19.0';
-import { costsTab } from './expenses.js?v=0.19.0';
-import { reportTab } from './batchReport.js?v=0.19.0';
+import { h, clear, pill, fmtDate, toast, confirmDialog, formDialog, spinner, emptyState } from '../ui.js?v=0.20.0';
+import { icon } from '../icons.js?v=0.20.0';
+import { mountList } from '../listPage.js?v=0.20.0';
+import { api } from '../api.js?v=0.20.0';
+import { buildForm } from '../form.js?v=0.20.0';
+import { state, can, listOptions, centreCode, centreOptions, projectOptions, courseOptions, trainerOptions, trainerName, courseName } from '../state.js?v=0.20.0';
+import { kitsTab, resultsTab, peopleTab } from './batchOutcomes.js?v=0.20.0';
+import { assessTab, certTab } from './batchAssess.js?v=0.20.0';
+import { feedbackTab } from './batchFeedback.js?v=0.20.0';
+import { feesTab } from './feeAccount.js?v=0.20.0';
+import { stipendsTab } from './batchStipends.js?v=0.20.0';
+import { costsTab } from './expenses.js?v=0.20.0';
+import { reportTab } from './batchReport.js?v=0.20.0';
 
 export const MODULE = 'batches';
 const STATUS_PILL = { Planned: 'grey', Enrolling: 'blue', Running: 'purple', Completed: 'green', Closed: 'green', Cancelled: 'red' };

@@ -1,12 +1,12 @@
 // Fees: dues (with reminders), daily collection, fee plans, approvals.
-import { h, clear, pill, fmtDate, toast, spinner, emptyState, openPanel, isTrue } from '../ui.js?v=0.19.0';
-import { icon } from '../icons.js?v=0.19.0';
-import { api } from '../api.js?v=0.19.0';
-import { state, can, me, centreOptions, courseName } from '../state.js?v=0.19.0';
-import { setTopTabs } from '../shell.js?v=0.19.0';
-import { buildForm } from '../form.js?v=0.19.0';
-import { inr } from '../bill.js?v=0.19.0';
-import { openFeeAccount, STATE_PILL, printReceipt } from './feeAccount.js?v=0.19.0';
+import { h, clear, pill, fmtDate, toast, spinner, emptyState, openPanel, isTrue } from '../ui.js?v=0.20.0';
+import { icon } from '../icons.js?v=0.20.0';
+import { api } from '../api.js?v=0.20.0';
+import { state, can, me, centreOptions, courseName } from '../state.js?v=0.20.0';
+import { setTopTabs } from '../shell.js?v=0.20.0';
+import { buildForm } from '../form.js?v=0.20.0';
+import { inr } from '../bill.js?v=0.20.0';
+import { openFeeAccount, STATE_PILL, printReceipt } from './feeAccount.js?v=0.20.0';
 
 export const MODULE = 'fees';
 const today = () => new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
@@ -16,7 +16,7 @@ export function mount(view, args) {
   view.append(h('div', { class: 'page-head' }, h('h1', { class: 'page-title' }, 'Fees')), body);
   function route(a) {
     const mode = ['dues', 'collection', 'plans', 'approvals'].includes(a[0]) ? a[0] : 'dues';
-    const tabs = [['dues', 'Dues'], ['collection', 'Collection'], ['plans', 'Fee plans'], ['super_admin', 'centre_manager'].includes(me().role) && ['approvals', 'Approvals']].filter(Boolean);
+    const tabs = [['dues', 'Dues'], ['collection', 'Collection'], ['plans', 'Fee plans'], ['super_admin', 'founder_ceo'].includes(me().role) && ['approvals', 'Approvals']].filter(Boolean);
     setTopTabs(tabs.map(([k, l]) => ({ label: l, href: '#/fees/' + k, active: k === mode })));
     clear(body);
     if (mode === 'dues') dues(body, 'due');

@@ -1,12 +1,12 @@
 // Settings: organisation details, dropdown lists, roles & permissions.
-import { h, clear, toast, spinner, emptyState, isTrue, formDialog } from '../ui.js?v=0.19.0';
-import { icon } from '../icons.js?v=0.19.0';
-import { api } from '../api.js?v=0.19.0';
-import { state, can, me } from '../state.js?v=0.19.0';
-import { setTopTabs } from '../shell.js?v=0.19.0';
-import { alertsTab } from './settingsAlerts.js?v=0.19.0';
-import { buildForm } from '../form.js?v=0.19.0';
-import { OP_KEYS, OP_LETTERS } from '../rules.js?v=0.19.0';
+import { h, clear, toast, spinner, emptyState, isTrue, formDialog } from '../ui.js?v=0.20.0';
+import { icon } from '../icons.js?v=0.20.0';
+import { api } from '../api.js?v=0.20.0';
+import { state, can, me } from '../state.js?v=0.20.0';
+import { setTopTabs } from '../shell.js?v=0.20.0';
+import { alertsTab } from './settingsAlerts.js?v=0.20.0';
+import { buildForm } from '../form.js?v=0.20.0';
+import { OP_KEYS, OP_LETTERS } from '../rules.js?v=0.20.0';
 
 export const MODULE = 'settings';
 
@@ -250,6 +250,7 @@ async function rolesTab(body) {
     m[r.key] = {};
     for (const mod of data.modules) m[r.key][mod.key] = { ...{ view: false, create: false, edit: false, delete: false, export: false }, ...(data.matrix[r.key]?.[mod.key] || {}) };
   }
+  const locked = (role, mod) => mod.group === data.money_group && !(data.money_roles || []).includes(role);
   const tbody = h('tbody');
   let group = null;
   for (const mod of data.modules) {
@@ -260,7 +261,7 @@ async function rolesTab(body) {
     tbody.append(h('tr', null,
       h('td', null, mod.label, mod.phase > 0 ? h('span', { class: 'cell-sub' }, ` · phase ${mod.phase}`) : null),
       h('td', null, h('span', { class: 'pill pill-purple' }, 'All')),
-      roles.map((r) => h('td', null, h('span', { class: 'ops' }, OP_KEYS.map((op) => {
+      roles.map((r) => locked(r.key, mod) ? h('td', { title: r.label + ': ' + mod.group + ' is for Super Admin, Founder & CEO and Accounts only' }, h('span', { class: 'muted' }, icon('lock', 14))) : h('td', null, h('span', { class: 'ops' }, OP_KEYS.map((op) => {
         const b = h('button', {
           class: 'op' + (m[r.key][mod.key][op] ? ' on' : ''), disabled: !editable, title: `${r.label}: ${op} ${mod.label}`,
           onclick: () => {
@@ -284,7 +285,7 @@ async function rolesTab(body) {
   clear(card).append(
     h('div', { class: 'card-title' }, 'Roles & permissions'),
     h('div', { class: 'muted', style: { fontSize: '13px', marginBottom: '12px' } },
-      'V view · C create · E edit · D delete · X export. Super Admin always has full access.',
+      'V view · C create · E edit · D delete · X export. Super Admin always has full access. Projects & money is only for Super Admin, Founder & CEO and Accounts.',
       editable ? '' : ' Only a Super Admin can change permissions.'),
     h('div', { class: 'table-wrap' }, h('table', { class: 'grid matrix' },
       h('thead', null, h('tr', null, h('th', null, 'Module'), h('th', { class: 'role-col' }, 'Super Admin'), roles.map((r) => h('th', { class: 'role-col', title: r.desc }, r.label)))),

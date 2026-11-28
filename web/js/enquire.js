@@ -1,6 +1,6 @@
 // Public enquiry form (no sign-in). Posts to public.enquiry; closed unless Settings → Public enquiry form is "Yes".
-import { h, clear } from './ui.js?v=0.19.0';
-import { call } from './api.js?v=0.19.0';
+import { h, clear } from './ui.js?v=0.20.0';
+import { call } from './api.js?v=0.20.0';
 
 const box = document.getElementById('box');
 

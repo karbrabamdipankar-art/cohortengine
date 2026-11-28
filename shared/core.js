@@ -17,7 +17,7 @@
  *   P.lock(fn) → fn()
  * Keep this file free of `?.` / `??` (older Apps Script parsers) and of platform globals.
  */
-var CE_VERSION = '0.19.0';
+var CE_VERSION = '0.20.0';
 
 /* ====================================================================== */
 /* Schema                                                                 */
@@ -126,6 +126,7 @@ var CE_SCHEMA = {
 /* ====================================================================== */
 var CE_ROLES = [
   { key: 'super_admin', label: 'Super Admin', desc: 'Full access to everything, including users, settings and finance.' },
+  { key: 'founder_ceo', label: 'Founder & CEO', desc: 'Leadership: sees everything and runs projects, finance and approvals.' },
   { key: 'centre_manager', label: 'Centre Manager', desc: 'Runs assigned centres: batches, trainers, students, reports.' },
   { key: 'counsellor', label: 'Counsellor / Mobiliser', desc: 'Enquiries, registrations, documents and follow-ups.' },
   { key: 'trainer', label: 'Trainer', desc: 'Own batches: attendance, photos, daily reports, assessments.' },
@@ -164,11 +165,16 @@ var CE_MODULES = [
 ];
 
 var CE_ROLE_DEFAULTS = {
+  founder_ceo: {
+    dashboard: 'VX', enquiries: 'VX', students: 'VX', courses: 'VX', batches: 'VX', attendance: 'VX', daily_reports: 'VX',
+    assessments: 'VX', calendar: 'VX', trainers: 'VX', centres: 'VX', tasks: 'VCE', complaints: 'VX', messaging: 'VCX',
+    feedback: 'VX', placements: 'VX', projects: 'VCEDX', finance: 'VCEDX', inventory: 'VCEDX', fees: 'VCEDX',
+    stipends: 'VCEDX', expenses: 'VCEDX', reports: 'VX', users: 'V', settings: 'V', audit: 'VX'
+  },
   centre_manager: {
     dashboard: 'V', enquiries: 'VCEDX', students: 'VCEX', courses: 'V', batches: 'VCEX', attendance: 'VCEX',
     daily_reports: 'VCEX', assessments: 'VCEX', calendar: 'VCE', trainers: 'VCEX', centres: 'VE', tasks: 'VCEDX',
-    complaints: 'VCEX', messaging: 'VCX', feedback: 'VCX', placements: 'VCEX', projects: 'V', finance: 'V',
-    inventory: 'VCEX', fees: 'VX', stipends: 'VX', expenses: 'VCX', reports: 'VX', users: 'V', settings: 'V', audit: 'V'
+    complaints: 'VCEX', messaging: 'VCX', feedback: 'VCX', placements: 'VCEX', reports: 'VX', users: 'V', settings: 'V', audit: 'V'
   },
   counsellor: {
     dashboard: 'V', enquiries: 'VCEX', students: 'VCE', courses: 'V', batches: 'V', calendar: 'VCE', centres: 'V',
@@ -176,7 +182,7 @@ var CE_ROLE_DEFAULTS = {
   },
   trainer: {
     dashboard: 'V', students: 'V', courses: 'V', batches: 'V', attendance: 'VCE', daily_reports: 'VCE',
-    assessments: 'VCE', calendar: 'V', tasks: 'VCE', complaints: 'VC', messaging: 'VC', feedback: 'V', inventory: 'VE'
+    assessments: 'VCE', calendar: 'V', tasks: 'VCE', complaints: 'VC', messaging: 'VC', feedback: 'V'
   },
   accounts: {
     dashboard: 'V', students: 'V', batches: 'V', centres: 'V', projects: 'V', finance: 'VCEDX', inventory: 'VCEX',
@@ -187,7 +193,7 @@ var CE_ROLE_DEFAULTS = {
     feedback: 'V', reports: 'VX', calendar: 'VCE'
   },
   viewer: {
-    dashboard: 'V', students: 'V', batches: 'V', attendance: 'V', daily_reports: 'V', centres: 'V', projects: 'V', reports: 'V'
+    dashboard: 'V', students: 'V', batches: 'V', attendance: 'V', daily_reports: 'V', centres: 'V', reports: 'V'
   }
 };
 
@@ -214,14 +220,14 @@ var CE_ENTITIES = {
   trainers: {
     tab: 'Trainers', module: 'trainers', prefix: 'TRN', required: ['name', 'phone'], hasActive: true,
     scope: [{ field: 'centre_ids', userField: 'centre_ids', multi: true }],
-    secrets: [{ field: 'bank_account', enc: 'bank_account_enc', masked: 'bank_account_masked', reveal: ['super_admin', 'centre_manager', 'accounts'] }]
+    secrets: [{ field: 'bank_account', enc: 'bank_account_enc', masked: 'bank_account_masked', reveal: ['super_admin', 'founder_ceo', 'centre_manager', 'accounts'] }]
   },
   students: {
     tab: 'Students', module: 'students', prefix: 'STU', required: ['name', 'phone'],
     scope: [{ field: 'centre_id', userField: 'centre_ids' }, { field: 'project_id', userField: 'project_ids' }],
     secrets: [
-      { field: 'id_number', enc: 'id_number_enc', masked: 'id_number_masked', reveal: ['super_admin', 'centre_manager'] },
-      { field: 'bank_account', enc: 'bank_account_enc', masked: 'bank_account_masked', reveal: ['super_admin', 'centre_manager', 'accounts'] }
+      { field: 'id_number', enc: 'id_number_enc', masked: 'id_number_masked', reveal: ['super_admin', 'founder_ceo', 'centre_manager'] },
+      { field: 'bank_account', enc: 'bank_account_enc', masked: 'bank_account_masked', reveal: ['super_admin', 'founder_ceo', 'centre_manager', 'accounts'] }
     ]
   },
   batches: {
@@ -375,12 +381,21 @@ function ce_matrix(P) {
   return m;
 }
 
+/** The Projects & money group (projects, finance, kits, fees, stipends, expenses) is only ever open to these roles, whatever the permission table says. */
+var CE_MONEY_GROUP = 'Projects & money';
+var CE_MONEY_ROLES = ['super_admin', 'founder_ceo', 'accounts'];
+function ce_moneyLocked(role, moduleKey) {
+  if (CE_MONEY_ROLES.indexOf(role) !== -1) return false;
+  for (var i = 0; i < CE_MODULES.length; i++) if (CE_MODULES[i].key === moduleKey) return CE_MODULES[i].group === CE_MONEY_GROUP;
+  return false;
+}
+
 function ce_perms(P, user) {
   var all = user.role === 'super_admin';
   var m = all ? {} : (ce_matrix(P)[user.role] || {});
   var out = {};
   CE_MODULES.forEach(function (mod) {
-    var p = m[mod.key] || {};
+    var p = ce_moneyLocked(user.role, mod.key) ? {} : (m[mod.key] || {});
     out[mod.key] = { view: all || !!p.view, create: all || !!p.create, edit: all || !!p.edit, delete: all || !!p.delete, export: all || !!p.export };
   });
   return out;
@@ -1171,6 +1186,54 @@ function ce_sessionsDay(P, user, p) {
     return !!(mine && String(s.trainer_id) === String(mine.id));
   }).map(function (s) { return ce_sessionSummary(P, s, batches[s.batch_id]); });
   return { date: date, today: ce_localToday(P), sessions: out, photos_min: Number(ce_settingsMap(P).photos_min_per_day || 0) };
+}
+
+/** p: { from, to, batch_id, centre_id, status: all|pending|submitted } → held/past training days with their daily report and photos. */
+function ce_dailyLog(P, user, p) {
+  ce_require(P, user, 'daily_reports', 'view');
+  p = p || {};
+  var today = ce_localToday(P);
+  var to = String(p.to || today).slice(0, 10), from = String(p.from || ce_addDays(to, -6)).slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) throw ce_err('validation', 'Choose valid dates.');
+  if (from > to) throw ce_err('validation', 'The start date is after the end date.');
+  if (to > today) to = today;
+  var batches = {}, centres = {}, trainers = {}, reports = {}, photos = {};
+  ce_live(P.store.all('Batches')).forEach(function (b) { batches[b.id] = b; });
+  ce_live(P.store.all('Centres')).forEach(function (c) { centres[c.id] = c; });
+  ce_live(P.store.all('Trainers')).forEach(function (t) { trainers[t.id] = t; });
+  ce_live(P.store.all('DailyReports')).forEach(function (r) { reports[r.session_id] = r; });
+  ce_live(P.store.all('Photos')).forEach(function (ph) { (photos[ph.session_id] = photos[ph.session_id] || []).push(ph); });
+  var mine = user.role === 'trainer' ? ce_trainerFor(P, user) : null;
+  var rows = ce_live(P.store.all('Sessions')).filter(function (s) {
+    var d = String(s.date).slice(0, 10);
+    if (d < from || d > to || s.status === 'Cancelled') return false;
+    var b = batches[s.batch_id];
+    if (!b || b.status === 'Cancelled') return false;
+    if (p.batch_id && String(b.id) !== String(p.batch_id)) return false;
+    if (p.centre_id && String(b.centre_id) !== String(p.centre_id)) return false;
+    return ce_inScope(P, user, CE_ENTITIES.batches, b) || !!(mine && String(s.trainer_id) === String(mine.id));
+  }).map(function (s) {
+    var b = batches[s.batch_id], r = reports[s.id], ph = (photos[s.id] || []).sort(function (x, y) { return String(x.taken_at).localeCompare(String(y.taken_at)); });
+    var t = trainers[(r && r.trainer_id) || s.trainer_id] || {};
+    return {
+      session_id: s.id, date: String(s.date).slice(0, 10), day_no: s.day_no, batch_id: b.id, batch_code: b.code,
+      centre_code: (centres[b.centre_id] || {}).code || '', trainer: t.name || '',
+      report: r ? (r.submitted_at ? 'submitted' : 'draft') : 'none', submitted_at: r ? r.submitted_at || '' : '', submitted_by: r ? r.submitted_by || '' : '',
+      summary: r ? r.summary || '' : '', issues: r ? r.issues || '' : '', units: r ? ce_ids(r.units_covered).length : 0,
+      photos: ph.length, thumbs: ph.slice(0, 3).map(function (x) { return { id: x.id, thumb: x.thumb, taken_at: x.taken_at }; })
+    };
+  }).filter(function (x) {
+    if (p.status === 'pending') return x.report !== 'submitted';
+    if (p.status === 'submitted') return x.report === 'submitted';
+    return true;
+  }).sort(function (a, b) { return b.date.localeCompare(a.date) || a.batch_code.localeCompare(b.batch_code); });
+  var total = rows.length;
+  rows = rows.slice(0, 300);
+  rows.forEach(function (x, i) { if (i >= 60) x.thumbs = []; }); // keep the answer small
+  return {
+    from: from, to: to, today: today, rows: rows, total: total, photos_min: Number(ce_settingsMap(P).photos_min_per_day || 0),
+    submitted: rows.filter(function (x) { return x.report === 'submitted'; }).length
+  };
 }
 
 /** Everything the trainer's day screen needs. */
@@ -2541,6 +2604,7 @@ function ce_saveMatrix(P, user, p) {
     CE_MODULES.forEach(function (mod) {
       var w = incoming[role.key][mod.key];
       if (!w) return;
+      if (ce_moneyLocked(role.key, mod.key)) w = {};
       var vals = { can_view: !!w.view, can_create: !!w.create && !!w.view, can_edit: !!w.edit && !!w.view, can_delete: !!w.delete && !!w.view, can_export: !!w.export && !!w.view };
       var cur = byKey[role.key + '|' + mod.key];
       if (cur) {
@@ -3257,7 +3321,7 @@ CE_HOOKS.templates = {
 
 CE_HOOKS.announcements = {
   validate: function (P, user, merged, current, isNew, data) {
-    if (['super_admin', 'centre_manager'].indexOf(user.role) === -1) throw ce_err('forbidden', 'Only a Super Admin or Centre Manager can post announcements.');
+    if (['super_admin', 'founder_ceo', 'centre_manager'].indexOf(user.role) === -1) throw ce_err('forbidden', 'Only a Super Admin, the Founder & CEO or a Centre Manager can post announcements.');
     var aud = String(merged.audience || 'all');
     if (['all', 'role', 'centre'].indexOf(aud) === -1) throw ce_err('validation', 'Choose who should see it.');
     data.audience = aud;
@@ -3314,7 +3378,7 @@ function ce_msgRecipients(P, user, aud) {
       out.push({ to_type: 'enquiry', to_id: e.id, name: e.name, phone: e.phone, email: e.email, enquiry: e });
     });
   } else if (aud.type === 'staff') {
-    if (['super_admin', 'centre_manager'].indexOf(user.role) === -1) throw ce_err('forbidden', 'Only a Super Admin or Centre Manager can message staff in bulk.');
+    if (['super_admin', 'founder_ceo', 'centre_manager'].indexOf(user.role) === -1) throw ce_err('forbidden', 'Only a Super Admin, the Founder & CEO or a Centre Manager can message staff in bulk.');
     var mine = ce_ids(user.centre_ids);
     ce_live(P.store.all('Users')).forEach(function (u) {
       if (!ce_true(u.active) || String(u.id) === String(user.id)) return;
@@ -4601,7 +4665,7 @@ function ce_apptList(P, user, p) {
 /* Amounts are stored in rupees and added up in paise.                    */
 /* ====================================================================== */
 var CE_FEE_MODES = ['Cash', 'UPI', 'Card', 'Bank transfer', 'Cheque'];
-var CE_FEE_APPROVERS = ['super_admin', 'centre_manager'];
+var CE_FEE_APPROVERS = ['super_admin', 'founder_ceo'];
 
 function ce_feeInstalments(v) {
   var list = ce_json(v, []);
@@ -4761,7 +4825,7 @@ function ce_feeDiscount(P, user, p) {
 
 /** p: { id, approve } — approve or reject a pending discount (not your own request). */
 function ce_feeDiscountDecide(P, user, p) {
-  if (CE_FEE_APPROVERS.indexOf(user.role) === -1) throw ce_err('forbidden', 'Only a Centre Manager or Super Admin can approve discounts.');
+  if (CE_FEE_APPROVERS.indexOf(user.role) === -1) throw ce_err('forbidden', 'Only the Founder & CEO or a Super Admin can approve discounts.');
   var f = ce_feeFor(P, user, p.id);
   if (f.discount_status !== 'pending') throw ce_err('validation', 'No discount is waiting for approval.');
   if (String(f.discount_requested_by).toLowerCase() === String(user.email).toLowerCase() && user.role !== 'super_admin') throw ce_err('forbidden', 'Someone else must approve your own request.');
@@ -4863,7 +4927,7 @@ function ce_feeRefund(P, user, p) {
 
 /** p: { receipt_id, approve, reference, date } */
 function ce_feeRefundDecide(P, user, p) {
-  if (CE_FEE_APPROVERS.indexOf(user.role) === -1) throw ce_err('forbidden', 'Only a Centre Manager or Super Admin can approve refunds.');
+  if (CE_FEE_APPROVERS.indexOf(user.role) === -1) throw ce_err('forbidden', 'Only the Founder & CEO or a Super Admin can approve refunds.');
   var r = ce_find(P, 'FeeReceipts', p.receipt_id);
   if (!r || r.kind !== 'refund' || r.status !== 'pending') throw ce_err('validation', 'No refund is waiting for approval.');
   ce_feeFor(P, user, r.fee_id);
@@ -5030,7 +5094,7 @@ function ce_stpRun(P, user, p) {
   out.totals = { eligible: lines.filter(function (l) { return ce_true(l.eligible); }).length, amount: sum(['Pending', 'Approved', 'Paid']), paid: sum(['Paid']), unpaid: sum(['Pending', 'Approved']) };
   out.can_edit = ce_canAny(P, user, 'stipends', ['create', 'edit']);
   out.can_approve = CE_FEE_APPROVERS.indexOf(user.role) !== -1;
-  out.can_bank_sheet = ['super_admin', 'centre_manager', 'accounts'].indexOf(user.role) !== -1;
+  out.can_bank_sheet = ['super_admin', 'founder_ceo', 'accounts'].indexOf(user.role) !== -1;
   return out;
 }
 
@@ -5045,7 +5109,7 @@ function ce_stpAction(P, user, p) {
     if (!lines.some(function (l) { return ce_true(l.eligible); })) throw ce_err('validation', 'Nobody is eligible this month.');
     set({ status: 'Submitted', submitted_by: user.email });
   } else if (p.action === 'approve' || p.action === 'reject') {
-    if (CE_FEE_APPROVERS.indexOf(user.role) === -1) throw ce_err('forbidden', 'Only a Centre Manager or Super Admin can approve stipends.');
+    if (CE_FEE_APPROVERS.indexOf(user.role) === -1) throw ce_err('forbidden', 'Only the Founder & CEO or a Super Admin can approve stipends.');
     if (r.status !== 'Submitted' && !(p.action === 'reject' && r.status === 'Approved' && !lines.some(function (l) { return l.status === 'Paid'; }))) throw ce_err('validation', 'Nothing waiting for approval.');
     if (p.action === 'approve' && String(r.submitted_by).toLowerCase() === String(user.email).toLowerCase() && user.role !== 'super_admin') throw ce_err('forbidden', 'Someone else must approve what you submitted.');
     if (p.action === 'approve') {
@@ -5056,7 +5120,7 @@ function ce_stpAction(P, user, p) {
       lines.forEach(function (l) { if (l.status === 'Approved') P.store.update('StipendLines', l, { status: 'Pending', updated_at: P.now(), updated_by: user.email }); });
     }
   } else if (p.action === 'withhold' || p.action === 'release') {
-    if (CE_FEE_APPROVERS.indexOf(user.role) === -1) throw ce_err('forbidden', 'Only a Centre Manager or Super Admin can withhold a stipend.');
+    if (CE_FEE_APPROVERS.indexOf(user.role) === -1) throw ce_err('forbidden', 'Only the Founder & CEO or a Super Admin can withhold a stipend.');
     var l = lines.filter(function (x) { return x.id === p.line_id; })[0];
     if (!l || !ce_true(l.eligible) || l.status === 'Paid') throw ce_err('validation', 'This line cannot be changed.');
     if (p.action === 'withhold' && !String(p.reason || '').trim()) throw ce_err('validation', 'Give the reason for withholding.');
@@ -5092,7 +5156,7 @@ function ce_stpPay(P, user, p) {
 /** Bank upload sheet with full account numbers (restricted roles; audited). */
 function ce_stpBankSheet(P, user, p) {
   var r = ce_stpRunFor(P, user, p.id);
-  if (['super_admin', 'centre_manager', 'accounts'].indexOf(user.role) === -1) throw ce_err('forbidden', 'Your role cannot download bank details.');
+  if (['super_admin', 'founder_ceo', 'accounts'].indexOf(user.role) === -1) throw ce_err('forbidden', 'Your role cannot download bank details.');
   if (r.status !== 'Approved' && r.status !== 'Paid') throw ce_err('validation', 'Approve the stipends first.');
   var rows = [];
   ce_live(P.store.all('StipendLines')).forEach(function (l) {
@@ -5169,7 +5233,7 @@ function ce_expFor(P, user, id) {
 
 /** p: { ids: [], approve, reason } — approver must not be the person who entered it (Super Admin excepted). */
 function ce_expDecide(P, user, p) {
-  if (CE_FEE_APPROVERS.indexOf(user.role) === -1) throw ce_err('forbidden', 'Only a Centre Manager or Super Admin can approve expenses.');
+  if (CE_FEE_APPROVERS.indexOf(user.role) === -1) throw ce_err('forbidden', 'Only the Founder & CEO or a Super Admin can approve expenses.');
   if (!p.approve && !String(p.reason || '').trim()) throw ce_err('validation', 'Give the reason for rejecting.');
   var done = 0;
   (p.ids || []).forEach(function (id) {
@@ -6064,7 +6128,7 @@ function ce_route(P, req) {
     case 'entity.delete': return locked(function () { return ce_delete(P, user, p); });
     case 'secret.reveal': return ce_reveal(P, user, p);
     case 'settings.save': return locked(function () { return ce_saveSettings(P, user, p); });
-    case 'roles.get': ce_require(P, user, 'settings', 'view'); return { roles: CE_ROLES, modules: CE_MODULES, matrix: ce_matrix(P) };
+    case 'roles.get': ce_require(P, user, 'settings', 'view'); return { roles: CE_ROLES, modules: CE_MODULES, matrix: ce_matrix(P), money_group: CE_MONEY_GROUP, money_roles: CE_MONEY_ROLES };
     case 'roles.saveMatrix': return locked(function () { return ce_saveMatrix(P, user, p); });
     case 'batch.detail': return ce_batchDetail(P, user, p);
     case 'batch.enroll': return locked(function () { return ce_batchEnroll(P, user, p); });
@@ -6073,6 +6137,7 @@ function ce_route(P, req) {
     case 'session.update': return locked(function () { return ce_sessionUpdate(P, user, p); });
     case 'students.import': return p.commit ? locked(function () { return ce_importStudents(P, user, p); }) : ce_importStudents(P, user, p);
     case 'sessions.day': return ce_sessionsDay(P, user, p);
+      case 'daily.log': return ce_dailyLog(P, user, p);
     case 'session.detail': return ce_sessionDetail(P, user, p);
     case 'attendance.save': return locked(function () { return ce_attendanceSave(P, user, p); });
     case 'checkin': return locked(function () { return ce_checkin(P, user, p); });

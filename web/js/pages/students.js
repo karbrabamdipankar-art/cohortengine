@@ -1,16 +1,16 @@
 // Students: registration with Employment Exchange details, encrypted ID/bank numbers, import from Excel/CSV.
-import { h, avatar, pill, fmtDate } from '../ui.js?v=0.19.0';
-import { icon } from '../icons.js?v=0.19.0';
-import { mountList } from '../listPage.js?v=0.19.0';
-import { api } from '../api.js?v=0.19.0';
-import { state, can, me, listOptions, centreCode, centreOptions, projectOptions, projectName } from '../state.js?v=0.19.0';
-import { openImport } from './studentImport.js?v=0.19.0';
-import { timeline } from '../workspace.js?v=0.19.0';
+import { h, avatar, pill, fmtDate } from '../ui.js?v=0.20.0';
+import { icon } from '../icons.js?v=0.20.0';
+import { mountList } from '../listPage.js?v=0.20.0';
+import { api } from '../api.js?v=0.20.0';
+import { state, can, me, listOptions, centreCode, centreOptions, projectOptions, projectName } from '../state.js?v=0.20.0';
+import { openImport } from './studentImport.js?v=0.20.0';
+import { timeline } from '../workspace.js?v=0.20.0';
 
 export const MODULE = 'students';
 const STATUS_PILL = { Registered: 'grey', Enrolled: 'blue', 'In training': 'purple', Completed: 'green', 'Dropped out': 'red' };
-const REVEAL_ID = ['super_admin', 'centre_manager'];
-const REVEAL_BANK = ['super_admin', 'centre_manager', 'accounts'];
+const REVEAL_ID = ['super_admin', 'founder_ceo', 'centre_manager'];
+const REVEAL_BANK = ['super_admin', 'founder_ceo', 'centre_manager', 'accounts'];
 const yesNo = [{ value: 'No', label: 'No' }, { value: 'Yes', label: 'Yes' }];
 
 export function mount(view, args) {

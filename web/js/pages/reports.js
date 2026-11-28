@@ -1,11 +1,11 @@
 // Reports (spec 5.21): catalogue → one report with filters → screen tables, Excel (.xlsx) and print/PDF.
-import { h, clear, fmtDate, toast, spinner, emptyState } from '../ui.js?v=0.19.0';
-import { icon } from '../icons.js?v=0.19.0';
-import { api } from '../api.js?v=0.19.0';
-import { state, centreOptions, courseOptions, projectOptions } from '../state.js?v=0.19.0';
-import { inr } from '../bill.js?v=0.19.0';
-import { reportToXlsx } from '../xlsx.js?v=0.19.0';
-import { logoDataUrl } from '../report.js?v=0.19.0';
+import { h, clear, fmtDate, toast, spinner, emptyState } from '../ui.js?v=0.20.0';
+import { icon } from '../icons.js?v=0.20.0';
+import { api } from '../api.js?v=0.20.0';
+import { state, centreOptions, courseOptions, projectOptions } from '../state.js?v=0.20.0';
+import { inr } from '../bill.js?v=0.20.0';
+import { reportToXlsx } from '../xlsx.js?v=0.20.0';
+import { logoDataUrl } from '../report.js?v=0.20.0';
 
 export const MODULE = 'reports';
 const GROUPS = ['Training', 'Admissions', 'Outcomes', 'Money', 'Admin'];

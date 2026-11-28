@@ -1,10 +1,10 @@
 // Fee account slide-over (shared by the Fees page and the batch's Fees tab).
-import { h, clear, pill, fmtDate, toast, formDialog, confirmDialog, openPanel, spinner, emptyState } from '../ui.js?v=0.19.0';
-import { api, saveBase64 } from '../api.js?v=0.19.0';
-import { state, me } from '../state.js?v=0.19.0';
-import { inr } from '../bill.js?v=0.19.0';
-import { renderReceipt } from '../receipt.js?v=0.19.0';
-import { logoDataUrl } from '../report.js?v=0.19.0';
+import { h, clear, pill, fmtDate, toast, formDialog, confirmDialog, openPanel, spinner, emptyState } from '../ui.js?v=0.20.0';
+import { api, saveBase64 } from '../api.js?v=0.20.0';
+import { state, me } from '../state.js?v=0.20.0';
+import { inr } from '../bill.js?v=0.20.0';
+import { renderReceipt } from '../receipt.js?v=0.20.0';
+import { logoDataUrl } from '../report.js?v=0.20.0';
 
 export const STATE_PILL = { Paid: 'green', 'Part paid': 'blue', Due: 'orange', Overdue: 'red', Cancelled: 'grey' };
 const today = () => new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
@@ -81,12 +81,12 @@ export function openFeeAccount(id, onChange) {
     panel.setFooter(h('div', { style: { display: 'flex', gap: '8px', justifyContent: 'center', width: '100%', flexWrap: 'wrap' } },
       canCollect && d.balance > 0 && d.status !== 'cancelled' ? h('button', { class: 'btn btn-green', onclick: pay }, 'Receive payment') : null,
       canCollect ? h('button', { class: 'btn btn-light', onclick: async () => {
-        const v = await formDialog({ title: 'Discount / scholarship', okLabel: 'Save', text: canApprove ? 'You can approve this yourself.' : 'A Centre Manager or the Super Admin must approve it before it counts.', fields: [
+        const v = await formDialog({ title: 'Discount / scholarship', okLabel: 'Save', text: canApprove ? 'You can approve this yourself.' : 'The Founder & CEO or the Super Admin must approve it before it counts.', fields: [
           { key: 'amount', label: 'Discount amount (₹)', type: 'number', required: true, value: String(d.discount || '') }, { key: 'reason', label: 'Reason', required: true, value: d.discount_reason || '' }] });
         if (v) act(() => api.feeDiscount({ id: d.id, ...v }));
       } }, 'Discount') : null,
       canCollect && d.paid - d.refunded > 0 ? h('button', { class: 'btn btn-light', onclick: async () => {
-        const v = await formDialog({ title: 'Request a refund', okLabel: 'Request', text: 'A Centre Manager or the Super Admin approves it; then it gets a refund voucher number.', fields: [
+        const v = await formDialog({ title: 'Request a refund', okLabel: 'Request', text: 'The Founder & CEO or the Super Admin approves it; then it gets a refund voucher number.', fields: [
           { key: 'amount', label: 'Amount (₹)', type: 'number', required: true }, { key: 'reason', label: 'Reason', required: true },
           { key: 'mode', label: 'Refund by', type: 'select', value: 'Bank transfer', options: (state.meta.fee_modes || []).map((m) => ({ value: m, label: m })) }] });
         if (v) act(() => api.feeRefund({ id: d.id, ...v }));

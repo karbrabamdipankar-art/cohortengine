@@ -1,10 +1,10 @@
 // Feedback: results across batches (by trainer, course, centre, batch) and the forms editor.
-import { h, clear, pill, toast, spinner, emptyState, openPanel, isTrue } from '../ui.js?v=0.19.0';
-import { icon } from '../icons.js?v=0.19.0';
-import { api } from '../api.js?v=0.19.0';
-import { can } from '../state.js?v=0.19.0';
-import { setTopTabs } from '../shell.js?v=0.19.0';
-import { buildForm } from '../form.js?v=0.19.0';
+import { h, clear, pill, toast, spinner, emptyState, openPanel, isTrue } from '../ui.js?v=0.20.0';
+import { icon } from '../icons.js?v=0.20.0';
+import { api } from '../api.js?v=0.20.0';
+import { can } from '../state.js?v=0.20.0';
+import { setTopTabs } from '../shell.js?v=0.20.0';
+import { buildForm } from '../form.js?v=0.20.0';
 
 export const MODULE = 'feedback';
 const KINDS = ['End-of-course', 'Mid-course', 'Trainer', 'Facility', 'Other'];

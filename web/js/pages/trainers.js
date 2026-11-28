@@ -1,12 +1,12 @@
 // Trainers: profile, linked sign-in account, courses & centres, pay, bank (encrypted).
-import { h, avatar, pill, isTrue } from '../ui.js?v=0.19.0';
-import { mountList, activeToggle } from '../listPage.js?v=0.19.0';
-import { api } from '../api.js?v=0.19.0';
-import { state, can, me, listOptions, centreCode, centreOptions, courseOptions } from '../state.js?v=0.19.0';
+import { h, avatar, pill, isTrue } from '../ui.js?v=0.20.0';
+import { mountList, activeToggle } from '../listPage.js?v=0.20.0';
+import { api } from '../api.js?v=0.20.0';
+import { state, can, me, listOptions, centreCode, centreOptions, courseOptions } from '../state.js?v=0.20.0';
 
 export const MODULE = 'trainers';
 const isActive = (r) => isTrue(r.active);
-const REVEAL = ['super_admin', 'centre_manager', 'accounts'];
+const REVEAL = ['super_admin', 'founder_ceo', 'centre_manager', 'accounts'];
 
 export function mount(view, args) {
   let users = [];
