@@ -1,6 +1,8 @@
 // API client. Talks to the Apps Script web app, or to the in-browser demo backend
 // when config.js has no API_URL.
 
+import * as offline from './offline.js?v=0.18.0';
+
 const cfg = window.COHORT_CONFIG || {};
 // ?demo in the address forces demo mode (browser-only data) — handy for training and testing.
 export const DEMO = !cfg.API_URL || new URLSearchParams(location.search).has('demo');
@@ -16,24 +18,39 @@ export function setToken(t) {
 }
 export const hasToken = () => !!token;
 
+/** Sends one request; throws only when the server cannot be reached. */
+async function post(req) {
+  if (window.__ceForceOffline) throw new Error('offline (test)'); // test hook: simulate no network
+  if (DEMO) {
+    mock = mock || (await import('./mock.js?v=0.18.0'));
+    return mock.handle(JSON.parse(JSON.stringify(req)));
+  }
+  // text/plain body = "simple" request, so no CORS preflight against Apps Script.
+  const r = await fetch(cfg.API_URL, { method: 'POST', body: JSON.stringify(req), redirect: 'follow' });
+  return r.json();
+}
+offline.init({ send: (action, payload) => post({ action, payload, token }) });
+
 /** tok: use this token instead of the staff session (the student portal has its own). */
 export async function call(action, payload = {}, tok) {
   const req = { action, payload, token: tok !== undefined ? tok : token };
+  // Field work keeps going without internet (real server, staff session; the demo can opt in for testing).
+  const field = tok === undefined && (!DEMO || window.__ceOfflineTest);
+  if (field && offline.QUEUEABLE.includes(action) && (!navigator.onLine || window.__ceForceOffline)) return offline.enqueue(action, payload);
   let res;
   try {
-    if (DEMO) {
-      mock = mock || (await import('./mock.js?v=0.17.0'));
-      res = await mock.handle(JSON.parse(JSON.stringify(req)));
-    } else {
-      // text/plain body = "simple" request, so no CORS preflight against Apps Script.
-      const r = await fetch(cfg.API_URL, { method: 'POST', body: JSON.stringify(req), redirect: 'follow' });
-      res = await r.json();
-    }
+    res = await post(req);
   } catch (e) {
+    if (field && offline.QUEUEABLE.includes(action)) return offline.enqueue(action, payload);
+    if (field && offline.CACHEABLE.includes(action)) {
+      const c = await offline.cacheGet(action, payload);
+      if (c) return Array.isArray(c.data) ? c.data : { ...c.data, _offline: c.at };
+    }
     const err = new Error('Could not reach the CohortEngine server. Check your internet connection and try again.');
     err.code = 'network';
     throw err;
   }
+  if (res.ok && field && offline.CACHEABLE.includes(action)) offline.cachePut(action, payload, res.data);
   if (!res.ok) {
     const err = new Error(res.error?.message || 'Something went wrong.');
     err.code = res.error?.code || 'error';
@@ -81,9 +98,9 @@ export const api = {
   sessionsDay: (date) => call('sessions.day', { date }),
   sessionDetail: (session_id) => call('session.detail', { session_id }),
   attendanceSave: (session_id, marks) => call('attendance.save', { session_id, marks }),
-  checkin: (payload) => call('checkin', payload),
+  checkin: (payload) => call('checkin', { at: new Date().toISOString(), ...payload }),
   reportSave: (payload) => call('report.save', payload),
-  photoUpload: (payload) => call('photo.upload', payload),
+  photoUpload: (payload) => call('photo.upload', { client_ref: Date.now().toString(36) + Math.random().toString(36).slice(2, 8), taken_at: new Date().toISOString(), ...payload }),
   photoGet: (photo_id) => call('photo.get', { photo_id }),
   photoDelete: (photo_id) => call('photo.delete', { photo_id }),
   batchRegister: (batch_id) => call('batch.register', { batch_id }),

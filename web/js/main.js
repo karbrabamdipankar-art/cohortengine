@@ -1,15 +1,23 @@
 // CohortEngine — startup: sign-in → load meta → shell → router.
-import { api, hasToken, setToken } from './api.js?v=0.17.0';
-import { state } from './state.js?v=0.17.0';
-import { renderShell } from './shell.js?v=0.17.0';
-import { startRouter, stopRouter } from './router.js?v=0.17.0';
-import { showLogin } from './pages/login.js?v=0.17.0';
-import { closePanel } from './ui.js?v=0.17.0';
+import { api, hasToken, setToken } from './api.js?v=0.18.0';
+import { state } from './state.js?v=0.18.0';
+import { renderShell } from './shell.js?v=0.18.0';
+import { startRouter, stopRouter } from './router.js?v=0.18.0';
+import { showLogin } from './pages/login.js?v=0.18.0';
+import { closePanel } from './ui.js?v=0.18.0';
+import * as offline from './offline.js?v=0.18.0';
+
+// App files are kept on the device so the app opens without internet (not on localhost while developing, unless ?sw).
+if ('serviceWorker' in navigator && (location.hostname !== 'localhost' || new URLSearchParams(location.search).has('sw'))) {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}
 
 const root = document.getElementById('app');
 
 async function startApp() {
   state.meta = await api.meta();
+  offline.setUser(state.meta.me.email);
+  if (!state.meta._offline) offline.cachePut('meta.get', {}, state.meta); // keep under this person's name for offline restarts
   document.title = 'CohortEngine · ' + (state.meta.settings.org_name || 'The Beginners');
   const view = renderShell(root, signOut);
   startRouter(view);
@@ -28,6 +36,8 @@ window.addEventListener('ce:refresh-meta', async () => {
 async function signOut() {
   try { await api.logout(); } catch (_) { /* ignore */ }
   setToken(null);
+  offline.setUser('');
+  offline.clearCache(); // saved copies are personal; queued (unsent) work stays on the device for that person
   try { window.google?.accounts?.id?.disableAutoSelect(); } catch (_) { /* ignore */ }
   history.replaceState(null, '', location.pathname + location.search + '#/dashboard'); // next person starts on the dashboard
   goToLogin();

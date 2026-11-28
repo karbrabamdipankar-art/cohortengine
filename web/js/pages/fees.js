@@ -1,12 +1,12 @@
 // Fees: dues (with reminders), daily collection, fee plans, approvals.
-import { h, clear, pill, fmtDate, toast, spinner, emptyState, openPanel, isTrue } from '../ui.js?v=0.17.0';
-import { icon } from '../icons.js?v=0.17.0';
-import { api } from '../api.js?v=0.17.0';
-import { state, can, me, centreOptions, courseName } from '../state.js?v=0.17.0';
-import { setTopTabs } from '../shell.js?v=0.17.0';
-import { buildForm } from '../form.js?v=0.17.0';
-import { inr } from '../bill.js?v=0.17.0';
-import { openFeeAccount, STATE_PILL, printReceipt } from './feeAccount.js?v=0.17.0';
+import { h, clear, pill, fmtDate, toast, spinner, emptyState, openPanel, isTrue } from '../ui.js?v=0.18.0';
+import { icon } from '../icons.js?v=0.18.0';
+import { api } from '../api.js?v=0.18.0';
+import { state, can, me, centreOptions, courseName } from '../state.js?v=0.18.0';
+import { setTopTabs } from '../shell.js?v=0.18.0';
+import { buildForm } from '../form.js?v=0.18.0';
+import { inr } from '../bill.js?v=0.18.0';
+import { openFeeAccount, STATE_PILL, printReceipt } from './feeAccount.js?v=0.18.0';
 
 export const MODULE = 'fees';
 const today = () => new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);

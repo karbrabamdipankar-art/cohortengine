@@ -17,7 +17,7 @@
  *   P.lock(fn) → fn()
  * Keep this file free of `?.` / `??` (older Apps Script parsers) and of platform globals.
  */
-var CE_VERSION = '0.17.0';
+var CE_VERSION = '0.18.0';
 
 /* ====================================================================== */
 /* Schema                                                                 */
@@ -57,7 +57,7 @@ var CE_SCHEMA = {
   DailyReports: ce_withCommon(['id', 'session_id', 'batch_id', 'trainer_id', 'date', 'units_covered', 'summary', 'issues',
     'materials', 'submitted_by', 'submitted_at', 'lat', 'lng']),
   Photos: ce_withCommon(['id', 'session_id', 'batch_id', 'date', 'file_id', 'thumb', 'caption', 'taken_at', 'lat', 'lng',
-    'accuracy', 'distance_m', 'uploaded_by', 'width', 'height']),
+    'accuracy', 'distance_m', 'uploaded_by', 'width', 'height', 'client_ref']),
   KitIssues: ce_withCommon(['id', 'batch_id', 'student_id', 'centre_id', 'items', 'status', 'issued_on', 'issued_by',
     'ack_type', 'ack_data', 'reason']),
   StockMoves: ce_withCommon(['id', 'centre_id', 'item', 'qty', 'type', 'ref', 'date', 'note']),
@@ -1251,12 +1251,14 @@ function ce_checkin(P, user, p) {
   var x = ce_sessionFor(P, user, p.session_id, 'daily_reports', 'create');
   var s = x.s, b = x.b;
   var date = String(s.date).slice(0, 10);
-  if (date !== ce_localToday(P)) throw ce_err('validation', 'Check-in is only possible on the training day itself.');
+  var at = ce_clientTime(P, p.at, date);
+  if (!at && date !== ce_localToday(P)) throw ce_err('validation', p.at ? 'This check-in was made on a different day or too long ago, so it cannot be recorded.' : 'Check-in is only possible on the training day itself.');
   var trainer = x.trainer || ce_trainerFor(P, user);
   var centre = ce_find(P, 'Centres', b.centre_id) || {};
   var dist = ce_distanceM(p.lat, p.lng, centre.lat, centre.lng);
-  var now = P.now();
+  var now = at || P.now();
   var row = ce_live(P.store.all('TrainerCheckins')).filter(function (c) { return String(c.session_id) === String(s.id); })[0];
+  if (at && row && (p.mode === 'out' ? row.check_out_at === at : row.check_in_at === at)) return ce_sessionDetail(P, user, { session_id: s.id }); // resent from the offline queue
   if (p.mode === 'out') {
     if (!row || !row.check_in_at) throw ce_err('validation', 'Check in first.');
     P.store.update('TrainerCheckins', row, { check_out_at: now, check_out_lat: p.lat || '', check_out_lng: p.lng || '', check_out_distance_m: dist, updated_at: now, updated_by: user.email });
@@ -1308,11 +1310,26 @@ function ce_reportSave(P, user, p) {
 }
 
 /** p: { session_id, data (base64 JPEG, stamped), thumb (small data URL), caption, lat, lng, accuracy, width, height } */
+/**
+ * Time the action really happened on the device (sent later from the offline queue).
+ * Accepted only if it is on the training day itself, not in the future and at most 4 days old; '' otherwise.
+ */
+function ce_clientTime(P, iso, date) {
+  if (!iso) return '';
+  var t = Date.parse(iso), now = Date.parse(P.now());
+  if (isNaN(t) || t > now + 5 * 60000 || t < now - 4 * 86400000) return '';
+  var local = new Date(t + CE_TZ_OFFSET_MIN * 60000).toISOString().slice(0, 10);
+  return local === date ? new Date(t).toISOString() : '';
+}
+
 function ce_photoUpload(P, user, p) {
   var x = ce_sessionFor(P, user, p.session_id, 'daily_reports', 'create');
   var s = x.s, b = x.b;
   var date = String(s.date).slice(0, 10);
   ce_checkRecordDate(P, user, date);
+  if (p.client_ref && ce_live(P.store.all('Photos')).some(function (x) { return x.client_ref === String(p.client_ref) && String(x.session_id) === String(s.id); })) {
+    return ce_sessionDetail(P, user, { session_id: s.id }); // already received (resent from the offline queue)
+  }
   var data = String(p.data || '');
   if (!data) throw ce_err('validation', 'No photo received.');
   if (data.length > 8000000) throw ce_err('validation', 'Photo is too large. Please try again (the app shrinks photos automatically).');
@@ -1324,8 +1341,8 @@ function ce_photoUpload(P, user, p) {
   var file = P.drive.saveFile(['Centres', centre.code || 'NA', 'Batches', b.code, 'Photos', date], name, 'image/jpeg', data);
   var r = {
     id: id, session_id: s.id, batch_id: b.id, date: date, file_id: file || '', thumb: thumb, caption: String(p.caption || '').slice(0, 200),
-    taken_at: P.now(), lat: p.lat || '', lng: p.lng || '', accuracy: p.accuracy || '', distance_m: ce_distanceM(p.lat, p.lng, centre.lat, centre.lng),
-    uploaded_by: user.email, width: p.width || '', height: p.height || ''
+    taken_at: ce_clientTime(P, p.taken_at, date) || P.now(), lat: p.lat || '', lng: p.lng || '', accuracy: p.accuracy || '', distance_m: ce_distanceM(p.lat, p.lng, centre.lat, centre.lng),
+    uploaded_by: user.email, width: p.width || '', height: p.height || '', client_ref: String(p.client_ref || '').slice(0, 60)
   };
   var st = ce_stamp(P, user.email); Object.keys(st).forEach(function (k) { r[k] = st[k]; });
   P.store.insert('Photos', r);

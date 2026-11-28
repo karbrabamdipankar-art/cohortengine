@@ -1,6 +1,6 @@
 // Settings → Automatic alerts (Super Admin): rules on/off, thresholds, check now, recent alerts.
-import { h, clear, pill, fmtDateTime, toast, spinner, emptyState } from '../ui.js?v=0.17.0';
-import { call } from '../api.js?v=0.17.0';
+import { h, clear, pill, fmtDateTime, toast, spinner, emptyState } from '../ui.js?v=0.18.0';
+import { call } from '../api.js?v=0.18.0';
 
 const LABELS = { days: 'Days', time: 'After (IST)', pct: 'Below %', email: 'Also email the person', whatsapp: 'Prepare WhatsApp to student & guardian' };
 

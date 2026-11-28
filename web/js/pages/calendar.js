@@ -1,12 +1,12 @@
 // Calendar: sessions, assessments, holidays, follow-ups, tasks, drives, placement checks and appointments in one view,
 // with clash warnings; appointments list; booking pages (public "open slots" links).
-import { h, clear, pill, fmtDate, toast, spinner, emptyState, openPanel, isTrue } from '../ui.js?v=0.17.0';
-import { icon } from '../icons.js?v=0.17.0';
-import { api, siteUrl } from '../api.js?v=0.17.0';
-import { state, can, me, centreOptions, centreCode } from '../state.js?v=0.17.0';
-import { setTopTabs } from '../shell.js?v=0.17.0';
-import { buildForm } from '../form.js?v=0.17.0';
-import { userDirectory } from '../workspace.js?v=0.17.0';
+import { h, clear, pill, fmtDate, toast, spinner, emptyState, openPanel, isTrue } from '../ui.js?v=0.18.0';
+import { icon } from '../icons.js?v=0.18.0';
+import { api, siteUrl } from '../api.js?v=0.18.0';
+import { state, can, me, centreOptions, centreCode } from '../state.js?v=0.18.0';
+import { setTopTabs } from '../shell.js?v=0.18.0';
+import { buildForm } from '../form.js?v=0.18.0';
+import { userDirectory } from '../workspace.js?v=0.18.0';
 
 export const MODULE = 'calendar';
 const TYPES = {

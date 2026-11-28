@@ -1,8 +1,9 @@
 // App shell: sidebar (labels → icon rail → drawer), top bar, profile menu.
-import { h, clear, avatar } from './ui.js?v=0.17.0';
-import { icon } from './icons.js?v=0.17.0';
-import { state, can, me, roleLabel } from './state.js?v=0.17.0';
-import { DEMO, api } from './api.js?v=0.17.0';
+import { h, clear, avatar } from './ui.js?v=0.18.0';
+import { icon } from './icons.js?v=0.18.0';
+import { state, can, me, roleLabel } from './state.js?v=0.18.0';
+import { DEMO, api } from './api.js?v=0.18.0';
+import * as offline from './offline.js?v=0.18.0';
 
 /** Modules that have a real page in this build. Everything else shows "coming soon". */
 export const BUILT = {
@@ -57,6 +58,7 @@ export function renderShell(root, signOut) {
     tabs,
     h('div', { class: 'top-spacer' }),
     DEMO ? h('span', { class: 'demo-badge', title: 'No server connected: data is stored only in this browser.' }, 'Demo mode') : null,
+    syncBadge(),
     profileBtn
   );
   const view = h('main', { class: 'content', id: 'view' });
@@ -89,6 +91,40 @@ export async function refreshBadges(force = false) {
   if (!force && Date.now() - lastBadge < 60000) return; // at most once a minute when moving between pages
   lastBadge = Date.now();
   try { const c = await api.counts(); state.meta.counts = c; setBadges(c); window.dispatchEvent(new CustomEvent('ce:counts', { detail: c })); } catch (e) { /* offline: keep old */ }
+}
+
+/** Offline / sync status in the top bar; click to review what is waiting. */
+let unsubSync = null;
+function syncBadge() {
+  const el = h('button', { class: 'sync-badge', style: { display: 'none' }, onclick: () => reviewOutbox() });
+  if (unsubSync) unsubSync();
+  unsubSync = offline.subscribe((s) => {
+    const show = !s.online || s.pending || s.failed.length || s.syncing;
+    el.style.display = show ? '' : 'none';
+    el.className = 'sync-badge' + (s.failed.length ? ' bad' : !s.online ? ' off' : '');
+    el.textContent = s.failed.length ? `⚠ ${s.failed.length} not sent` : s.syncing ? 'Sending…' : !s.online ? (s.pending ? `Offline · ${s.pending} saved on this device` : 'Offline') : `${s.pending} waiting to send`;
+    el.title = s.needsSignIn ? 'Sign in again to send the saved work.' : 'Work saved on this device is sent automatically when the internet is back.';
+  });
+  return el;
+}
+
+async function reviewOutbox() {
+  const s = await offline.status();
+  document.querySelector('.modal-overlay.sync')?.remove();
+  const wrap = h('div', { class: 'modal-overlay sync', onmousedown: (e) => { if (e.target === wrap) wrap.remove(); } },
+    h('div', { class: 'modal', style: { width: 'min(560px, 94vw)' } },
+      h('h3', null, 'Work saved on this device'),
+      h('p', null, s.online ? 'Connected. Waiting items are sent automatically, in order.' : 'You are offline. Attendance, check-in, photos and daily reports are kept here and sent when the internet is back. Keep this browser tab open or signed in.'),
+      s.items.length ? h('div', { style: { maxHeight: '50vh', overflow: 'auto' } }, s.items.map((it) => h('div', { class: 'tl-item' },
+        h('div', { class: 'tl-head' }, h('b', null, it.label), h('span', { class: 'muted' }, new Date(it.at).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }))),
+        it.error ? h('div', { class: 'due-over' }, 'Not accepted: ' + it.error) : h('div', { class: 'muted' }, 'Waiting to send'),
+        it.error ? h('div', { style: { display: 'flex', gap: '6px', marginTop: '4px' } },
+          h('button', { class: 'btn btn-light btn-sm', onclick: async () => { await offline.retry(it.id); wrap.remove(); } }, 'Try again'),
+          h('button', { class: 'btn btn-text btn-sm', onclick: async () => { await offline.discard(it.id); wrap.remove(); reviewOutbox(); } }, 'Discard')) : null))) : h('p', { class: 'muted' }, 'Nothing waiting.'),
+      h('div', { class: 'modal-actions' },
+        s.online && s.pending ? h('button', { class: 'btn btn-blue', onclick: () => { offline.flush(); wrap.remove(); } }, 'Send now') : null,
+        h('button', { class: 'btn btn-text', onclick: () => wrap.remove() }, 'Close'))));
+  document.body.append(wrap);
 }
 
 export function setActiveNav(key) {

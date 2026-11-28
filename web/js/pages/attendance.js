@@ -1,11 +1,11 @@
 // Attendance & daily training: day board (#/attendance) and the day screen (#/attendance/<sessionId>)
 // with trainer check-in, one-tap attendance, stamped class photos and the daily report.
-import { h, clear, pill, fmtDate, fmtDateTime, toast, confirmDialog, spinner, emptyState } from '../ui.js?v=0.17.0';
-import { icon } from '../icons.js?v=0.17.0';
-import { api } from '../api.js?v=0.17.0';
-import { state, centreCode, me } from '../state.js?v=0.17.0';
-import { setTopTabs } from '../shell.js?v=0.17.0';
-import { getPosition, processPhoto, stampLines } from '../photo.js?v=0.17.0';
+import { h, clear, pill, fmtDate, fmtDateTime, toast, confirmDialog, spinner, emptyState } from '../ui.js?v=0.18.0';
+import { icon } from '../icons.js?v=0.18.0';
+import { api, DEMO } from '../api.js?v=0.18.0';
+import { state, centreCode, me } from '../state.js?v=0.18.0';
+import { setTopTabs } from '../shell.js?v=0.18.0';
+import { getPosition, processPhoto, stampLines } from '../photo.js?v=0.18.0';
 
 export const MODULE = 'attendance';
 const LABEL = { P: 'Present', A: 'Absent', L: 'Late' };
@@ -44,8 +44,10 @@ async function board(view) {
   const list = h('div', { class: 'session-cards' }, h('div', { class: 'card card-pad' }, spinner(), ' Loading…'));
   view.append(list);
   let data;
-  try { data = await api.sessionsDay(boardDate); } catch (e) { clear(list).append(h('div', { class: 'card' }, emptyState('Could not load', e.message))); return; }
+  try { data = await api.sessionsDay(boardDate); } catch (e) { clear(list).append(h('div', { class: 'card' }, emptyState('Could not load', e.code === 'network' ? 'No internet, and this day was not opened on this device before. Open the day board while online once to keep a copy.' : e.message))); return; }
   clear(list);
+  if (data._offline) list.append(h('div', { class: 'offline-note' }, 'No internet: showing the copy saved on this device.'));
+  if (!data._offline) prefetch(boardDate, data);
   if (!data.sessions.length) {
     list.append(h('div', { class: 'card' }, emptyState('No training on this day', me().role === 'trainer' ? 'Only batches where you are the trainer appear here.' : 'Training days appear here once a batch schedule is generated.')));
     return;
@@ -73,6 +75,22 @@ function check(ok, text) {
 /* ====================================================================== */
 /* Day screen                                                             */
 /* ====================================================================== */
+/** With internet: keep today's and the next two days' training days on the device, for offline use at the venue. */
+let prefetched = '';
+async function prefetch(date, data) {
+  if ((DEMO && !window.__ceOfflineTest) || prefetched === date) return;
+  prefetched = date;
+  try {
+    const days = [data];
+    for (let i = 1; i <= 2; i++) { const n = new Date(date + 'T00:00:00Z'); n.setUTCDate(n.getUTCDate() + i); days.push(await api.sessionsDay(n.toISOString().slice(0, 10))); }
+    for (const d of days) for (const x of d.sessions || []) await api.sessionDetail(x.session.id);
+  } catch (_) { /* best effort */ }
+}
+
+const QUEUED = 'Saved on this device. It will be sent when you are back online.';
+const saved = (d, msg) => toast(d._queued ? QUEUED : msg, d._queued ? 'info' : 'success');
+const queuedErr = (e) => { if (e.code === 'queued') { toast(e.message, 'info'); return true; } return false; };
+
 async function dayScreen(view, sessionId) {
   const wrap = h('div', { class: 'day-screen' }, h('div', { class: 'card card-pad' }, spinner(), ' Loading the training day…'));
   view.append(wrap);
@@ -96,6 +114,7 @@ async function dayScreen(view, sessionId) {
         h('a', { class: 'btn btn-ghost', href: '#/attendance' }, '‹ Day board'),
         h('h1', { class: 'page-title' }, `${d.batch.code} · Day ${s.day_no} of ${d.days}`),
         h('div', { class: 'page-sub' }, `${longDate(String(s.date).slice(0, 10))}${s.start_time ? ' · ' + s.start_time + '–' + s.end_time : ''} · ${d.centre.code} ${d.centre.name}${d.batch.venue ? ' · ' + d.batch.venue : ''}`)),
+      d._offline ? h('div', { class: 'offline-note' }, 'No internet: showing the copy saved on this device. Attendance, photos and the report you add now are kept here and sent later.') : null,
       !d.can_record ? h('div', { class: 'form-note form-warn' }, icon('lock', 16), isFuture(s.date, d.today) ? 'This training day has not started yet. You can look, but recording opens on the day.' : 'This day is closed for trainers. A Centre Manager can still make corrections.') : null,
       isToday && d.can_report ? checkinCard() : null,
       attendanceCard(),
@@ -111,8 +130,8 @@ async function dayScreen(view, sessionId) {
     const btn = (label, mode) => h('button', { class: 'btn btn-blue', onclick: async (e) => {
       const b = e.currentTarget; b.disabled = true; b.replaceChildren(spinner(), ' Getting location…');
       const pos = await getPosition();
-      try { d = await api.checkin({ session_id: d.session.id, mode, ...(pos || {}) }); toast(mode === 'out' ? 'Checked out' : 'Checked in', 'success'); render(); }
-      catch (err) { toast(err.message, 'error'); b.disabled = false; b.textContent = label; }
+      try { d = await api.checkin({ session_id: d.session.id, mode, ...(pos || {}) }); saved(d, mode === 'out' ? 'Checked out' : 'Checked in'); render(); }
+      catch (err) { if (!queuedErr(err)) toast(err.message, 'error'); b.disabled = false; b.textContent = label; }
     } }, icon('centres', 15), label);
     return h('div', { class: 'card card-pad day-card' },
       h('div', { class: 'card-title' }, icon('audit', 16), 'Trainer check-in'),
@@ -142,8 +161,8 @@ async function dayScreen(view, sessionId) {
     }));
     const save = h('button', { class: 'btn btn-green', disabled: !dirty, onclick: async () => {
       save.disabled = true; save.replaceChildren(spinner(), ' Saving…');
-      try { d = await api.attendanceSave(d.session.id, marks); toast('Attendance saved', 'success'); marks = { ...d.attendance }; dirty = false; render(); }
-      catch (e) { toast(e.message, 'error'); save.disabled = false; save.textContent = 'Save attendance'; }
+      try { d = await api.attendanceSave(d.session.id, marks); saved(d, 'Attendance saved'); marks = { ...d.attendance }; dirty = false; render(); }
+      catch (e) { if (!queuedErr(e)) toast(e.message, 'error'); save.disabled = false; save.textContent = 'Save attendance'; }
     } }, 'Save attendance');
     return h('div', { class: 'card card-pad day-card' },
       h('div', { class: 'card-title' }, icon('attendance', 16), 'Attendance', saved ? h('span', { class: 'pill pill-green', style: { marginLeft: '6px' } }, 'Saved') : null),
@@ -171,9 +190,9 @@ async function dayScreen(view, sessionId) {
         try {
           const p = await processPhoto(files[i], stampLines({ batchCode: d.batch.code, dayNo: d.session.day_no, days: d.days, centre: d.centre.code + ' ' + (d.centre.name || ''), position: pos }));
           d = await api.photoUpload({ session_id: d.session.id, data: p.data, thumb: p.thumb, width: p.width, height: p.height, ...(pos || {}) });
-        } catch (e) { toast(e.message, 'error'); }
+        } catch (e) { if (!queuedErr(e)) toast(e.message, 'error'); }
       }
-      toast('Photos saved', 'success');
+      saved(d, 'Photos saved');
       render();
     }
     return h('div', { class: 'card card-pad day-card' },
@@ -182,8 +201,8 @@ async function dayScreen(view, sessionId) {
       h('div', { class: 'muted', style: { fontSize: '13px', marginBottom: '10px' } }, 'Each photo is stamped with the batch, day, date, time and GPS location, and saved to the batch’s Drive folder. They go into the batch Final Report.'),
       d.photos.length ? h('div', { class: 'photo-grid' }, d.photos.map((p) => h('div', { class: 'photo' },
         h('img', { src: p.thumb || '', alt: `Class photo, ${fmtDateTime(p.taken_at)}`, loading: 'lazy', onclick: () => viewPhoto(p) }),
-        h('div', { class: 'photo-meta' }, fmtDateTime(p.taken_at), p.distance_m !== '' && p.distance_m !== undefined ? ` · ${p.distance_m} m` : ''),
-        editable && (p.uploaded_by === me().email || ['super_admin', 'centre_manager'].includes(me().role))
+        h('div', { class: 'photo-meta' }, p.pending ? 'Waiting to upload' : fmtDateTime(p.taken_at), p.distance_m !== '' && p.distance_m !== undefined ? ` · ${p.distance_m} m` : ''),
+        editable && !p.pending && (p.uploaded_by === me().email || ['super_admin', 'centre_manager'].includes(me().role))
           ? h('button', { class: 'photo-del', title: 'Remove photo', onclick: async () => {
             if (!(await confirmDialog({ title: 'Remove this photo?', text: 'It is removed from the day’s record. The file stays in Drive.', okLabel: 'Remove', danger: true }))) return;
             try { d = await api.photoDelete(p.id); render(); } catch (e) { toast(e.message, 'error'); }
@@ -197,6 +216,7 @@ async function dayScreen(view, sessionId) {
     const box = h('div', { class: 'modal-overlay', onclick: () => box.remove() }, h('div', { style: { maxWidth: '92vw' } }, img,
       h('div', { style: { color: '#fff', textAlign: 'center', marginTop: '8px', fontSize: '13px' } }, `${fmtDateTime(p.taken_at)}${p.lat ? ` · ${p.lat}, ${p.lng}` : ''} · tap to close`)));
     document.body.append(box);
+    if (p.pending) return; // not uploaded yet: the thumbnail is all there is
     try { const full = await api.photoGet(p.id); if (full.data) img.src = 'data:image/jpeg;base64,' + full.data; } catch (_) { /* keep thumbnail */ }
   }
 
@@ -219,8 +239,8 @@ async function dayScreen(view, sessionId) {
       try {
         const pos = submit && !r?.lat ? await getPosition(4000) : null;
         d = await api.reportSave({ session_id: d.session.id, units_covered: units, summary: summary.value, issues: issues.value, materials: materials.value, submit, ...(pos || {}) });
-        toast(submit ? 'Report submitted' : 'Draft saved', 'success'); render();
-      } catch (e) { toast(e.message, 'error'); btn.disabled = false; btn.textContent = label; }
+        saved(d, submit ? 'Report submitted' : 'Draft saved'); render();
+      } catch (e) { if (!queuedErr(e)) toast(e.message, 'error'); btn.disabled = false; btn.textContent = label; }
     };
     return h('div', { class: 'card card-pad day-card' },
       h('div', { class: 'card-title' }, icon('reports', 16), 'Daily report',

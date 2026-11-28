@@ -790,6 +790,22 @@ ok(call(q_PT, 'portal.home', {}).data.complaints.some((c) => c.ticket_no === q_p
 call(q_PT, 'portal.logout', {});
 ok(call(q_PT, 'portal.home', {}).error.code === 'session', 'signed out');
 
+// ---------- 3e: offline sync (late, repeated sends) ----------
+const ofS = P.tables.Sessions.find((s) => s.batch_id === s_bs.id && s.date === '2027-08-05');
+P.setClock('2027-08-06T03:00:00Z'); // next morning, back online
+ok(/training day itself/.test(call(A, 'checkin', { session_id: ofS.id, mode: 'in' }).error.message), 'a fresh check-in for yesterday is still refused');
+const atIn = '2027-08-05T04:35:00.000Z'; // 10:05 IST on the training day, made offline
+let od = call(A, 'checkin', { session_id: ofS.id, mode: 'in', at: atIn, lat: '', lng: '' });
+ok(od.ok && od.data.checkin.check_in_at === atIn, 'queued check-in keeps the device time');
+ok(call(A, 'checkin', { session_id: ofS.id, mode: 'in', at: atIn }).ok, 'sending the same check-in again is harmless');
+ok(/different day/.test(call(A, 'checkin', { session_id: ofS.id, mode: 'out', at: '2027-08-06T02:00:00.000Z' }).error.message), 'device time on another day refused');
+const ph1 = call(A, 'photo.upload', { session_id: ofS.id, data: 'QQ', thumb: '', client_ref: 'dev-1-abc', taken_at: '2027-08-05T06:00:00.000Z' });
+const ph2 = call(A, 'photo.upload', { session_id: ofS.id, data: 'QQ', thumb: '', client_ref: 'dev-1-abc', taken_at: '2027-08-05T06:00:00.000Z' });
+const phs = P.tables.Photos.filter((x) => x.client_ref === 'dev-1-abc');
+ok(ph1.ok && ph2.ok && phs.length === 1 && phs[0].taken_at === '2027-08-05T06:00:00.000Z', 'photo resent from the queue is stored once, with the time it was taken');
+const ph3 = call(A, 'photo.upload', { session_id: ofS.id, data: 'QQ', thumb: '', client_ref: 'dev-1-xyz', taken_at: '2027-07-01T06:00:00.000Z' }).data;
+ok(P.tables.Photos.find((x) => x.client_ref === 'dev-1-xyz').taken_at === '2027-08-06T03:00:' + P.tables.Photos.find((x) => x.client_ref === 'dev-1-xyz').taken_at.slice(17), 'implausible device time falls back to the upload time');
+
 // Regression: Phase 0 rules still hold
 ok(/own account/.test(call(A, 'entity.setActive', { entity: 'users', id: meta.me.id, active: false }).error.message), 'cannot deactivate self');
 ok(call(V, 'entity.list', { entity: 'users' }).error.code === 'forbidden', 'viewer cannot list users');

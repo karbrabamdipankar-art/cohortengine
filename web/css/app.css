@@ -509,3 +509,9 @@ tr.hl td { background: #fff8e1; }
 .portal-row:last-child { border-bottom: 0; }
 .portal-foot { text-align: center; color: rgba(255,255,255,.8); font-size: 12px; margin-top: 18px; }
 @media (max-width: 520px) { .portal-units { columns: 1; } }
+
+/* 3e: offline */
+.sync-badge { border: 0; border-radius: 99px; padding: 5px 12px; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; background: #e5f4fd; color: #1a6aa8; margin-right: 8px; white-space: nowrap; }
+.sync-badge.off { background: #fff1d6; color: #9f6a00; }
+.sync-badge.bad { background: #ffe3e2; color: #c21b16; }
+.offline-note { background: #fff1d6; color: #7a5200; border-radius: 10px; padding: 8px 12px; font-size: 13px; margin-bottom: 10px; }

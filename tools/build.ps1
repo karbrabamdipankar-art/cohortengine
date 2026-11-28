@@ -39,6 +39,19 @@ foreach ($page in 'index.html', 'enquire.html', 'verify.html', 'feedback.html', 
   [IO.File]::WriteAllText($indexPath, $index, $utf8)
 }
 
+# Service worker: the list of app files (with the same ?v=<version> the pages ask for) and a cache per version.
+$web = Join-Path $root 'web'
+$files = @('index.html', "css/app.css?v=$version", "config.js?v=$version")
+Get-ChildItem (Join-Path $web 'js') -Recurse -Filter *.js | ForEach-Object {
+  $files += ($_.FullName.Substring($web.Length + 1) -replace '\\', '/') + "?v=$version"
+}
+if (Test-Path (Join-Path $web 'assets')) {
+  Get-ChildItem (Join-Path $web 'assets') -Recurse -File | ForEach-Object { $files += ($_.FullName.Substring($web.Length + 1) -replace '\\', '/') }
+}
+$list = '[' + (($files | ForEach-Object { "'" + $_ + "'" }) -join ', ') + ']'
+$sw = (Read-Utf8 'web\sw.template.js').Replace('__VERSION__', $version).Replace('__FILES__', $list)
+[IO.File]::WriteAllText((Join-Path $web 'sw.js'), $sw, $utf8)
+
 Write-Host "Built CohortEngine $version"
 Write-Host "  build\CohortEngine.gs  ($((Get-Item (Join-Path $root 'build\CohortEngine.gs')).Length) bytes)"
 Write-Host "  web\js\core.gen.js     ($((Get-Item (Join-Path $root 'web\js\core.gen.js')).Length) bytes)"
