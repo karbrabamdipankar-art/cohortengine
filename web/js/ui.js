@@ -1,5 +1,5 @@
 // DOM + UI helpers: element builder, toasts, slide-over panel, confirm dialog, skeletons, formatting.
-import { icon } from './icons.js?v=0.14.0';
+import { icon } from './icons.js?v=0.15.0';
 
 /** h('div', {class:'x', onclick}, child, [children]) — text children are always escaped. */
 export function h(tag, attrs, ...kids) {
@@ -20,6 +20,13 @@ export function h(tag, attrs, ...kids) {
   append(el, kids);
   if (deferredValue !== undefined) el.value = deferredValue;
   return el;
+}
+
+// Pages write `cond ? node : null` inside el.append(...); the browser would print "null".
+// Skip null / undefined / false everywhere instead (one place, all screens).
+for (const proto of [Element.prototype, DocumentFragment.prototype]) {
+  const native = proto.append;
+  proto.append = function (...kids) { return native.apply(this, kids.filter((k) => k !== null && k !== undefined && k !== false)); };
 }
 
 export function append(el, kids) {

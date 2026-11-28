@@ -677,6 +677,53 @@ const xcol = call(ACC, 'fee.collection', { from: '2027-06-01', to: '2027-06-30' 
 ok(xcol.collected === 3500 && xcol.refunded === 500 && xcol.net === 3000 && xcol.by_mode.UPI === 2500 && xcol.by_mode.Cash === 1000, 'collection report by mode, cancelled receipt excluded');
 ok(call(M, 'msg.preview', { channel: 'whatsapp', body: 'Due {fee_due} by {fee_due_date}, balance {fee_balance}', audience: { type: 'students', ids: [xf2.id], batch_id: xbf.id } }).data.items[0].body === 'Due ₹3000 by 1 Jun 2027, balance ₹6000', 'fee placeholders in messages');
 
+// ---------- 3b: stipends ----------
+const s_stC = call(A, 'entity.save', { entity: 'courses', record: { code: 'STIPC', name: 'Stipend course', duration_days: '8', hours_per_day: '4', has_stipend: true, units: '[]', kit_items: '[]', external_assessments: '[]', external_courses: '[]' } }).data;
+const s_sp1 = call(A, 'entity.save', { entity: 'students', record: { name: 'Stipend One', phone: '9855500001', centre_id: shl.id, project_id: prj.id, bank_name: 'SBI', bank_account: '123456789012', ifsc: 'SBIN0000001' } }).data;
+const s_sp2 = call(A, 'entity.save', { entity: 'students', record: { name: 'Stipend Two', phone: '9855500002', centre_id: shl.id, project_id: prj.id } }).data;
+const s_bs = call(A, 'entity.save', { entity: 'batches', record: { project_id: prj.id, course_id: s_stC.id, centre_id: shl.id, start_date: '2027-07-28', working_days: 'Mon,Tue,Wed,Thu,Fri,Sat' } }).data;
+call(A, 'batch.enroll', { batch_id: s_bs.id, student_ids: [s_sp1.id, s_sp2.id] });
+const s_gs = call(A, 'batch.generate', { batch_id: s_bs.id }).data.sessions;
+ok(s_gs.length === 8 && s_gs[3].date === '2027-07-31' && s_gs[4].date === '2027-08-02', 'batch crosses into August');
+ok(call(ACC, 'stp.calc', { batch_id: s_bs.id, period: '2027-07' }).error.code === 'validation', 'needs a stipend rule');
+ok(/amount/.test(call(ACC, 'entity.save', { entity: 'stipendrules', record: { course_id: s_stC.id, name: 'x', basis: 'per_day', rate: 0 } }).error.message), 'rule needs an amount');
+const s_rule = call(ACC, 'entity.save', { entity: 'stipendrules', record: { course_id: s_stC.id, name: '₹100 per day attended', basis: 'per_day', rate: 100, min_attendance_pct: 75, require_bank: 'yes' } }).data;
+ok(s_rule.require_bank === 'yes' && s_rule.min_attendance_pct === 75, 'rule saved');
+s_gs.forEach((s, i) => { P.setClock(s.date + 'T06:00:00Z'); call(A, 'attendance.save', { session_id: s.id, marks: { [s_sp1.id]: 'P', [s_sp2.id]: i === 0 || i >= 4 ? 'P' : 'A' } }); });
+P.setClock('2027-08-01T05:00:00Z');
+let s_run = call(ACC, 'stp.calc', { batch_id: s_bs.id, period: '2027-07' }).data;
+const s_l1 = s_run.lines.find((l) => l.student_id === s_sp1.id), s_l2 = s_run.lines.find((l) => l.student_id === s_sp2.id);
+ok(s_l1.days_held === 4 && s_l1.days_present === 4 && s_l1.amount === 400 && s_l1.status === 'Pending', 'July: 4 days × ₹100');
+ok(s_l2.status === 'Not eligible' && /25% is below 75%/.test(s_l2.reason) && /Bank account/.test(s_l2.reason) && s_l2.amount === 0, 'low attendance and missing bank details explained');
+ok(call(ACC, 'stp.calc', { batch_id: s_bs.id, period: '2027-07' }).data.lines.length === 2, 'recalculating a draft replaces its lines');
+ok(call(ACC, 'stp.action', { id: s_run.id, action: 'approve' }).error.code === 'forbidden', 'accounts cannot approve');
+s_run = call(ACC, 'stp.action', { id: s_run.id, action: 'submit' }).data;
+ok(s_run.status === 'Submitted' && call(ACC, 'stp.calc', { batch_id: s_bs.id, period: '2027-07' }).error.code === 'validation', 'submitted month is locked');
+ok(call(ACC, 'stp.pay', { id: s_run.id, paid_on: '2027-08-01', mode: 'Bank transfer', reference: 'X' }).error.code === 'validation', 'cannot pay before approval');
+s_run = call(M, 'stp.action', { id: s_run.id, action: 'approve' }).data;
+ok(s_run.status === 'Approved' && s_run.lines.find((l) => l.student_id === s_sp1.id).status === 'Approved' && s_run.totals.unpaid === 400, 'manager approves');
+const s_sheet = call(ACC, 'stp.bankSheet', { id: s_run.id }).data;
+ok(s_sheet.rows.length === 1 && s_sheet.rows[0].account === '123456789012' && s_sheet.rows[0].ifsc === 'SBIN0000001' && P.tables.AuditLog.some((a) => /bank sheet/.test(a.summary)), 'bank sheet with full account numbers, audited');
+ok(call(V, 'stp.bankSheet', { id: s_run.id }).ok === false, 'viewer cannot download bank details');
+ok(/reference/.test(call(ACC, 'stp.pay', { id: s_run.id, paid_on: '2027-08-01', mode: 'Bank transfer' }).error.message), 'payout needs a reference');
+s_run = call(ACC, 'stp.pay', { id: s_run.id, paid_on: '2027-08-01', mode: 'DBT', reference: 'UTR778899' }).data;
+ok(s_run.status === 'Paid' && s_run.lines.find((l) => l.student_id === s_sp1.id).reference === 'UTR778899', 'paid with reference; s_run closed');
+P.setClock('2027-08-06T05:00:00Z');
+let s_aug = call(ACC, 'stp.calc', { batch_id: s_bs.id, period: '2027-08' }).data;
+ok(s_aug.lines.find((l) => l.student_id === s_sp1.id).amount === 400 && s_aug.lines.find((l) => l.student_id === s_sp2.id).reason === 'Bank account / IFSC missing', 'August: attendance fine, bank still missing');
+s_aug = call(M, 'stp.action', { id: s_aug.id, action: 'withhold', line_id: s_aug.lines.find((l) => l.student_id === s_sp1.id).id, reason: 'Documents pending' }).data;
+ok(s_aug.lines.find((l) => l.student_id === s_sp1.id).status === 'Withheld' && s_aug.totals.amount === 0, 'stipend withheld with reason');
+s_aug = call(M, 'stp.action', { id: s_aug.id, action: 'release', line_id: s_aug.lines.find((l) => l.student_id === s_sp1.id).id }).data;
+ok(s_aug.lines.find((l) => l.student_id === s_sp1.id).status === 'Pending', 'released again');
+call(ACC, 'stp.action', { id: s_aug.id, action: 'submit' });
+ok(call(ACC, 'stp.action', { id: s_aug.id, action: 'approve' }).error.code === 'forbidden' && call(M, 'stp.action', { id: s_aug.id, action: 'reject', reason: 'Check dates' }).data.status === 'Draft', 'rejected back to draft');
+const s_reg = call(ACC, 'stp.register', { from: '2027-07', to: '2027-08' }).data;
+ok(s_reg.length === 4 && s_reg.filter((l) => l.status === 'Paid').length === 1 && s_reg[0].period === '2027-07', 'stipend register across months');
+ok(call(ACC, 'stp.runs', { batch_id: s_bs.id }).data.map((r) => r.period + ':' + r.status).join() === '2027-08:Draft,2027-07:Paid', 'runs list');
+const s_lump = call(ACC, 'entity.save', { entity: 'stipendrules', record: { course_id: s_stC.id, name: 'Completion award', basis: 'lump_sum', rate: 1500, min_attendance_pct: 0 } }).data;
+const s_lr = call(ACC, 'stp.calc', { batch_id: s_bs.id, period: '2027-08', rule_id: s_lump.id }).data;
+ok(s_lr.lines.find((l) => l.student_id === s_sp1.id).amount === 1500 && s_lr.lines.find((l) => l.student_id === s_sp2.id).status === 'Not eligible', 'lump sum in the final month for students who completed');
+
 // Regression: Phase 0 rules still hold
 ok(/own account/.test(call(A, 'entity.setActive', { entity: 'users', id: meta.me.id, active: false }).error.message), 'cannot deactivate self');
 ok(call(V, 'entity.list', { entity: 'users' }).error.code === 'forbidden', 'viewer cannot list users');

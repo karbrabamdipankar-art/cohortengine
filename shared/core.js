@@ -17,7 +17,7 @@
  *   P.lock(fn) → fn()
  * Keep this file free of `?.` / `??` (older Apps Script parsers) and of platform globals.
  */
-var CE_VERSION = '0.14.0';
+var CE_VERSION = '0.15.0';
 
 /* ====================================================================== */
 /* Schema                                                                 */
@@ -88,6 +88,9 @@ var CE_SCHEMA = {
     'batch_id', 'centre_id', 'category', 'description', 'priority', 'is_anonymous', 'is_sensitive', 'status',
     'assigned_user_id', 'due_date', 'resolution', 'resolved_at', 'closed_at']),
   Notes: ce_withCommon(['id', 'entity', 'record_id', 'kind', 'text']),
+  StipendRules: ce_withCommon(['id', 'course_id', 'name', 'basis', 'rate', 'min_attendance_pct', 'require_bank', 'active', 'notes']),
+  StipendRuns: ce_withCommon(['id', 'batch_id', 'centre_id', 'rule_id', 'period', 'status', 'submitted_by', 'approved_by', 'approved_at', 'notes']),
+  StipendLines: ce_withCommon(['id', 'run_id', 'batch_id', 'student_id', 'days_held', 'days_present', 'pct', 'eligible', 'reason', 'amount', 'status', 'paid_on', 'mode', 'reference']),
   FeePlans: ce_withCommon(['id', 'course_id', 'name', 'instalments', 'total', 'active']),
   StudentFees: ce_withCommon(['id', 'student_id', 'batch_id', 'centre_id', 'plan_id', 'gross', 'discount', 'discount_reason', 'discount_status', 'discount_requested_by', 'discount_approved_by', 'schedule', 'status', 'notes']),
   FeeReceipts: ce_withCommon(['id', 'fee_id', 'student_id', 'batch_id', 'centre_id', 'kind', 'receipt_no', 'date', 'amount', 'mode', 'reference', 'status', 'reason', 'requested_by', 'approved_by', 'file_id']),
@@ -227,6 +230,7 @@ var CE_ENTITIES = {
     scope: [{ field: 'centre_pref_id', userField: 'centre_ids' }]
   },
   tasks: { tab: 'Tasks', module: 'tasks', prefix: 'TSK', required: ['title'] },
+  stipendrules: { tab: 'StipendRules', module: 'stipends', prefix: 'SPR', required: ['course_id', 'name'], hasActive: true },
   feeplans: { tab: 'FeePlans', module: 'fees', prefix: 'FPL', required: ['course_id', 'name'], hasActive: true },
   schedules: { tab: 'AppointmentSchedules', module: 'calendar', prefix: 'APS', required: ['name', 'user_id', 'centre_id'], hasActive: true, scope: [{ field: 'centre_id', userField: 'centre_ids' }] },
   appointments: { tab: 'Appointments', module: 'calendar', prefix: 'APT', required: ['schedule_id'], scope: [{ field: 'centre_id', userField: 'centre_ids' }] },
@@ -2559,7 +2563,7 @@ function ce_meta(P, user) {
     task_statuses: CE_TASK_STATUSES, priorities: CE_PRIORITIES, complaint_statuses: CE_COMPLAINT_STATUSES,
     enquiry_stages: ce_enquiryStages(P).filter(function (s) { return s.active; }),
     assessment_types: CE_ASSESS_TYPES,
-    appointment_statuses: CE_APPT_STATUSES, fee_modes: CE_FEE_MODES, placement_types: CE_PLACEMENT_TYPES, placement_statuses: CE_PLACEMENT_STATUSES, drive_statuses: CE_DRIVE_STATUSES,
+    appointment_statuses: CE_APPT_STATUSES, fee_modes: CE_FEE_MODES, stipend_modes: CE_STIPEND_MODES, placement_types: CE_PLACEMENT_TYPES, placement_statuses: CE_PLACEMENT_STATUSES, drive_statuses: CE_DRIVE_STATUSES,
     counts: ce_myCounts(P, user)
   };
 }
@@ -4892,6 +4896,219 @@ function ce_feeCollection(P, user, p) {
 }
 
 /* ====================================================================== */
+/* 3b: Stipends — rules per course, monthly runs from attendance,          */
+/*     approval, payout with reference, bank sheet, register              */
+/* ====================================================================== */
+var CE_STIPEND_BASES = ['per_day', 'per_month', 'lump_sum'];
+var CE_STIPEND_MODES = ['Bank transfer', 'UPI', 'Cash', 'Cheque', 'DBT'];
+
+CE_HOOKS.stipendrules = {
+  validate: function (P, user, merged, current, isNew, data) {
+    if (!ce_find(P, 'Courses', merged.course_id)) throw ce_err('validation', 'Choose the course.');
+    if (CE_STIPEND_BASES.indexOf(merged.basis) === -1) throw ce_err('validation', 'Choose how the stipend is paid: per day attended, per month or once at the end.');
+    if (!(ce_paise(merged.rate) > 0)) throw ce_err('validation', 'Enter the amount.');
+    data.rate = ce_rupees(ce_paise(merged.rate));
+    var pct = merged.min_attendance_pct === '' || merged.min_attendance_pct === undefined ? 0 : Number(merged.min_attendance_pct);
+    if (isNaN(pct) || pct < 0 || pct > 100) throw ce_err('validation', 'Minimum attendance must be 0–100 %.');
+    data.min_attendance_pct = pct;
+    data.require_bank = merged.require_bank === true || merged.require_bank === 'yes' || merged.require_bank === 'true' ? 'yes' : 'no';
+    if (isNew && merged.active === undefined) data.active = true;
+  }
+};
+
+function ce_monthBounds(period) {
+  if (!/^\d{4}-\d{2}$/.test(String(period || ''))) throw ce_err('validation', 'Choose the month (YYYY-MM).');
+  var y = Number(period.slice(0, 4)), m = Number(period.slice(5, 7));
+  var last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return { from: period + '-01', to: period + '-' + ce_pad(last, 2) };
+}
+
+function ce_stpRunFor(P, user, id) {
+  ce_require(P, user, 'stipends', 'view');
+  var r = ce_find(P, 'StipendRuns', id);
+  if (!r) throw ce_err('not_found', 'Stipend run not found.');
+  ce_batchFor(P, user, r.batch_id, 'view');
+  return r;
+}
+
+/** (Re)calculates a Draft run for one batch and month. p: { batch_id, period, rule_id } */
+function ce_stpCalc(P, user, p) {
+  ce_requireAny(P, user, 'stipends', ['create', 'edit']);
+  var b = ce_batchFor(P, user, p.batch_id, 'view');
+  var mb = ce_monthBounds(p.period);
+  var rules = ce_live(P.store.all('StipendRules')).filter(function (r) { return String(r.course_id) === String(b.course_id) && ce_true(r.active); });
+  var rule = p.rule_id ? rules.filter(function (r) { return r.id === p.rule_id; })[0] : rules[0];
+  if (!rule) throw ce_err('validation', 'This course has no stipend rule. Add one on the Stipends page.');
+  var run = ce_live(P.store.all('StipendRuns')).filter(function (r) { return String(r.batch_id) === String(b.id) && r.period === p.period && String(r.rule_id) === String(rule.id); })[0];
+  if (run && run.status !== 'Draft') throw ce_err('validation', 'This month is already ' + run.status.toLowerCase() + '. Ask an approver to send it back to draft to recalculate.');
+  if (!run) {
+    run = { id: P.store.nextId('STR'), batch_id: b.id, centre_id: b.centre_id, rule_id: rule.id, period: p.period, status: 'Draft', submitted_by: '', approved_by: '', approved_at: '', notes: '' };
+    var st = ce_stamp(P, user.email); Object.keys(st).forEach(function (k) { run[k] = st[k]; });
+    P.store.insert('StipendRuns', run);
+  }
+  // Remove old draft lines, then rebuild.
+  ce_live(P.store.all('StipendLines')).forEach(function (l) { if (String(l.run_id) === String(run.id)) P.store.update('StipendLines', l, { is_deleted: true, updated_at: P.now(), updated_by: user.email }); });
+  var comp = ce_batchCompletion(P, b);
+  var heldAll = ce_live(P.store.all('Sessions')).filter(function (s) { return String(s.batch_id) === String(b.id) && s.status === 'Held'; });
+  var held = heldAll.filter(function (s) { return s.date >= mb.from && s.date <= mb.to; });
+  var att = {};
+  ce_live(P.store.all('Attendance')).forEach(function (a) { if (String(a.batch_id) === String(b.id)) att[a.session_id + '|' + a.student_id] = a.status; });
+  var students = {};
+  ce_live(P.store.all('Students')).forEach(function (s) { students[s.id] = s; });
+  var rate = ce_paise(rule.rate), min = Number(rule.min_attendance_pct) || 0;
+  var lastMonth = comp.training_over && heldAll.length && heldAll.map(function (s) { return s.date; }).sort().pop().slice(0, 7) === p.period;
+  var rows = [];
+  ce_live(P.store.all('BatchStudents')).filter(function (x) { return String(x.batch_id) === String(b.id) && x.status !== 'removed'; }).forEach(function (x) {
+    var s = students[x.student_id] || {};
+    var mine = held.filter(function (se) { return !(x.status === 'dropped' && x.left_on && se.date > x.left_on); });
+    var present = mine.filter(function (se) { var m = att[se.id + '|' + x.student_id]; return m === 'P' || m === 'L'; }).length;
+    var pct = mine.length ? Math.round(present * 100 / mine.length) : null;
+    var reasons = [], amount = 0;
+    if (rule.basis === 'lump_sum') {
+      var c = comp.students[x.student_id] || {};
+      if (!lastMonth) reasons.push('Paid once, in the month training ends');
+      else if (!c.completed) reasons.push('Did not complete training (attendance ' + (c.pct === null || c.pct === undefined ? '—' : c.pct + '%') + ')');
+      amount = rate; pct = c.pct === undefined ? pct : c.pct;
+    } else {
+      if (!mine.length) reasons.push('No training days this month');
+      else if (pct < min) reasons.push('Attendance ' + pct + '% is below ' + min + '%');
+      amount = rule.basis === 'per_day' ? rate * present : rate;
+    }
+    if (x.status === 'dropped' && rule.basis !== 'per_day') reasons.push('Dropped out');
+    if (rule.require_bank === 'yes' && (!s.bank_account_enc || !s.ifsc)) reasons.push('Bank account / IFSC missing');
+    var eligible = !reasons.length;
+    rows.push({ id: P.store.nextId('STL'), run_id: run.id, batch_id: b.id, student_id: x.student_id, days_held: mine.length, days_present: present, pct: pct === null ? '' : pct,
+      eligible: eligible, reason: reasons.join('; '), amount: eligible ? ce_rupees(amount) : 0, status: eligible ? 'Pending' : 'Not eligible', paid_on: '', mode: '', reference: '' });
+  });
+  var stamp = ce_stamp(P, user.email);
+  rows.forEach(function (r) { Object.keys(stamp).forEach(function (k) { r[k] = stamp[k]; }); });
+  if (rows.length) P.store.insertMany('StipendLines', rows);
+  ce_audit(P, user.email, 'calculate', 'stipends', run.id, b.code + ' ' + p.period + ': ' + rows.filter(function (r) { return r.eligible; }).length + ' eligible');
+  return ce_stpRun(P, user, { id: run.id });
+}
+
+function ce_stpRun(P, user, p) {
+  var r = ce_stpRunFor(P, user, p.id);
+  var b = ce_find(P, 'Batches', r.batch_id) || {};
+  var rule = ce_find(P, 'StipendRules', r.rule_id) || {};
+  var students = {};
+  ce_live(P.store.all('Students')).forEach(function (s) { students[s.id] = s; });
+  var lines = ce_live(P.store.all('StipendLines')).filter(function (l) { return String(l.run_id) === String(r.id); }).map(function (l) {
+    var c = ce_clean(l), s = students[l.student_id] || {};
+    c.name = s.name || l.student_id; c.bank_account_masked = s.bank_account_masked || ''; c.ifsc = s.ifsc || ''; c.bank_name = s.bank_name || '';
+    return c;
+  }).sort(function (a, c) { return a.name.localeCompare(c.name); });
+  var sum = function (st) { return ce_rupees(lines.filter(function (l) { return !st || st.indexOf(l.status) !== -1; }).reduce(function (a, l) { return a + ce_paise(l.amount); }, 0)); };
+  var out = ce_clean(r);
+  out.batch_code = b.code; out.rule = { name: rule.name, basis: rule.basis, rate: rule.rate, min_attendance_pct: rule.min_attendance_pct, require_bank: rule.require_bank };
+  out.lines = lines;
+  out.totals = { eligible: lines.filter(function (l) { return ce_true(l.eligible); }).length, amount: sum(['Pending', 'Approved', 'Paid']), paid: sum(['Paid']), unpaid: sum(['Pending', 'Approved']) };
+  out.can_edit = ce_canAny(P, user, 'stipends', ['create', 'edit']);
+  out.can_approve = CE_FEE_APPROVERS.indexOf(user.role) !== -1;
+  out.can_bank_sheet = ['super_admin', 'centre_manager', 'accounts'].indexOf(user.role) !== -1;
+  return out;
+}
+
+/** p: { id, action: submit|approve|reject|withhold|release, line_id, reason } */
+function ce_stpAction(P, user, p) {
+  var r = ce_stpRunFor(P, user, p.id);
+  var set = function (ch) { ch.updated_at = P.now(); ch.updated_by = user.email; P.store.update('StipendRuns', r, ch); };
+  var lines = ce_live(P.store.all('StipendLines')).filter(function (l) { return String(l.run_id) === String(r.id); });
+  if (p.action === 'submit') {
+    ce_requireAny(P, user, 'stipends', ['create', 'edit']);
+    if (r.status !== 'Draft') throw ce_err('validation', 'Only a draft can be submitted.');
+    if (!lines.some(function (l) { return ce_true(l.eligible); })) throw ce_err('validation', 'Nobody is eligible this month.');
+    set({ status: 'Submitted', submitted_by: user.email });
+  } else if (p.action === 'approve' || p.action === 'reject') {
+    if (CE_FEE_APPROVERS.indexOf(user.role) === -1) throw ce_err('forbidden', 'Only a Centre Manager or Super Admin can approve stipends.');
+    if (r.status !== 'Submitted' && !(p.action === 'reject' && r.status === 'Approved' && !lines.some(function (l) { return l.status === 'Paid'; }))) throw ce_err('validation', 'Nothing waiting for approval.');
+    if (p.action === 'approve' && String(r.submitted_by).toLowerCase() === String(user.email).toLowerCase() && user.role !== 'super_admin') throw ce_err('forbidden', 'Someone else must approve what you submitted.');
+    if (p.action === 'approve') {
+      set({ status: 'Approved', approved_by: user.email, approved_at: P.now() });
+      lines.forEach(function (l) { if (l.status === 'Pending') P.store.update('StipendLines', l, { status: 'Approved', updated_at: P.now(), updated_by: user.email }); });
+    } else {
+      set({ status: 'Draft', approved_by: '', approved_at: '', notes: String(p.reason || '').slice(0, 300) });
+      lines.forEach(function (l) { if (l.status === 'Approved') P.store.update('StipendLines', l, { status: 'Pending', updated_at: P.now(), updated_by: user.email }); });
+    }
+  } else if (p.action === 'withhold' || p.action === 'release') {
+    if (CE_FEE_APPROVERS.indexOf(user.role) === -1) throw ce_err('forbidden', 'Only a Centre Manager or Super Admin can withhold a stipend.');
+    var l = lines.filter(function (x) { return x.id === p.line_id; })[0];
+    if (!l || !ce_true(l.eligible) || l.status === 'Paid') throw ce_err('validation', 'This line cannot be changed.');
+    if (p.action === 'withhold' && !String(p.reason || '').trim()) throw ce_err('validation', 'Give the reason for withholding.');
+    P.store.update('StipendLines', l, p.action === 'withhold' ? { status: 'Withheld', reason: String(p.reason).trim().slice(0, 300), updated_at: P.now(), updated_by: user.email }
+      : { status: r.status === 'Approved' ? 'Approved' : 'Pending', reason: '', updated_at: P.now(), updated_by: user.email });
+  } else throw ce_err('bad_request', 'Unknown action.');
+  ce_audit(P, user.email, p.action, 'stipends', r.id, r.period + ' ' + p.action + (p.reason ? ': ' + p.reason : ''));
+  return ce_stpRun(P, user, { id: r.id });
+}
+
+/** p: { id, line_ids (empty = all approved), paid_on, mode, reference } */
+function ce_stpPay(P, user, p) {
+  ce_requireAny(P, user, 'stipends', ['create', 'edit']);
+  var r = ce_stpRunFor(P, user, p.id);
+  if (r.status !== 'Approved') throw ce_err('validation', 'Stipends can be paid only after approval.');
+  if (isNaN(ce_dateToUTC(p.paid_on)) || p.paid_on > ce_localToday(P)) throw ce_err('validation', 'Enter the payment date (not in the future).');
+  if (CE_STIPEND_MODES.indexOf(p.mode) === -1) throw ce_err('validation', 'Choose how it was paid.');
+  if (p.mode !== 'Cash' && !String(p.reference || '').trim()) throw ce_err('validation', 'Enter the bank / UPI / DBT reference (batch or UTR number).');
+  var ids = p.line_ids && p.line_ids.length ? p.line_ids : null;
+  var n = 0;
+  ce_live(P.store.all('StipendLines')).forEach(function (l) {
+    if (String(l.run_id) !== String(r.id) || l.status !== 'Approved' || (ids && ids.indexOf(l.id) === -1)) return;
+    P.store.update('StipendLines', l, { status: 'Paid', paid_on: p.paid_on, mode: p.mode, reference: String(p.reference || '').trim().slice(0, 80), updated_at: P.now(), updated_by: user.email });
+    n++;
+  });
+  if (!n) throw ce_err('validation', 'Nothing approved to pay.');
+  var left = ce_live(P.store.all('StipendLines')).some(function (l) { return String(l.run_id) === String(r.id) && l.status === 'Approved'; });
+  if (!left) P.store.update('StipendRuns', r, { status: 'Paid', updated_at: P.now(), updated_by: user.email });
+  ce_audit(P, user.email, 'pay', 'stipends', r.id, n + ' stipend(s) paid ' + p.paid_on + ' ref ' + (p.reference || 'cash'));
+  return ce_stpRun(P, user, { id: r.id });
+}
+
+/** Bank upload sheet with full account numbers (restricted roles; audited). */
+function ce_stpBankSheet(P, user, p) {
+  var r = ce_stpRunFor(P, user, p.id);
+  if (['super_admin', 'centre_manager', 'accounts'].indexOf(user.role) === -1) throw ce_err('forbidden', 'Your role cannot download bank details.');
+  if (r.status !== 'Approved' && r.status !== 'Paid') throw ce_err('validation', 'Approve the stipends first.');
+  var rows = [];
+  ce_live(P.store.all('StipendLines')).forEach(function (l) {
+    if (String(l.run_id) !== String(r.id) || l.status !== 'Approved') return;
+    var s = ce_find(P, 'Students', l.student_id) || {};
+    rows.push({ student_id: s.id, name: s.name, bank_name: s.bank_name || '', account: s.bank_account_enc ? P.crypto.decrypt(s.bank_account_enc) : '', ifsc: s.ifsc || '', amount: l.amount, phone: s.phone || '' });
+  });
+  ce_audit(P, user.email, 'reveal', 'stipends', r.id, 'Downloaded bank sheet (' + rows.length + ' accounts) for ' + r.period);
+  return { period: r.period, rows: rows };
+}
+
+function ce_stpRuns(P, user, p) {
+  ce_require(P, user, 'stipends', 'view');
+  var batches = {};
+  ce_live(P.store.all('Batches')).forEach(function (b) { if (ce_inScope(P, user, CE_ENTITIES.batches, b)) batches[b.id] = b; });
+  var lines = ce_live(P.store.all('StipendLines'));
+  return ce_live(P.store.all('StipendRuns')).filter(function (r) { return batches[r.batch_id] && (!p.batch_id || String(r.batch_id) === String(p.batch_id)); }).map(function (r) {
+    var c = ce_clean(r), mine = lines.filter(function (l) { return String(l.run_id) === String(r.id); });
+    c.batch_code = batches[r.batch_id].code;
+    c.eligible = mine.filter(function (l) { return ce_true(l.eligible); }).length;
+    c.amount = ce_rupees(mine.filter(function (l) { return ['Pending', 'Approved', 'Paid'].indexOf(l.status) !== -1; }).reduce(function (a, l) { return a + ce_paise(l.amount); }, 0));
+    c.paid = ce_rupees(mine.filter(function (l) { return l.status === 'Paid'; }).reduce(function (a, l) { return a + ce_paise(l.amount); }, 0));
+    return c;
+  }).sort(function (a, b) { return (b.period + a.batch_code).localeCompare(a.period + b.batch_code); });
+}
+
+/** Register: one line per student per month. p: { from, to (YYYY-MM), batch_id, status } */
+function ce_stpRegister(P, user, p) {
+  ce_require(P, user, 'stipends', 'view');
+  var runs = {};
+  ce_stpRuns(P, user, { batch_id: p.batch_id }).forEach(function (r) { if ((!p.from || r.period >= p.from) && (!p.to || r.period <= p.to)) runs[r.id] = r; });
+  var students = {};
+  ce_live(P.store.all('Students')).forEach(function (s) { students[s.id] = s; });
+  return ce_live(P.store.all('StipendLines')).filter(function (l) { return runs[l.run_id] && (!p.status || l.status === p.status); }).map(function (l) {
+    var c = ce_clean(l), r = runs[l.run_id], s = students[l.student_id] || {};
+    c.period = r.period; c.batch_code = r.batch_code; c.run_status = r.status; c.name = s.name || l.student_id; c.bank_account_masked = s.bank_account_masked || '';
+    return c;
+  }).sort(function (a, b) { return (a.period + a.batch_code + a.name).localeCompare(b.period + b.batch_code + b.name); });
+}
+
+/* ====================================================================== */
 /* Router                                                                 */
 /* ====================================================================== */
 function ce_route(P, req) {
@@ -4955,6 +5172,13 @@ function ce_route(P, req) {
     case 'notes.add': return locked(function () { return ce_notesAdd(P, user, p); });
     case 'enquiry.convert': return locked(function () { return ce_enquiryConvert(P, user, p); });
     case 'counts.mine': return ce_myCounts(P, user);
+    case 'stp.calc': return locked(function () { return ce_stpCalc(P, user, p); });
+    case 'stp.run': return ce_stpRun(P, user, p);
+    case 'stp.action': return locked(function () { return ce_stpAction(P, user, p); });
+    case 'stp.pay': return locked(function () { return ce_stpPay(P, user, p); });
+    case 'stp.bankSheet': return ce_stpBankSheet(P, user, p);
+    case 'stp.runs': return ce_stpRuns(P, user, p);
+    case 'stp.register': return ce_stpRegister(P, user, p);
     case 'fee.setup': return locked(function () { return ce_feeSetup(P, user, p); });
     case 'fee.batch': return ce_feeBatch(P, user, p);
     case 'fee.detail': return ce_feeDetail(P, user, p);

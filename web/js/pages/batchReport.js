@@ -1,10 +1,10 @@
 // Batch "Final report" tab: completeness checklist, report notes, preview/print, file final PDF, history.
-import { h, clear, pill, fmtDate, fmtDateTime, toast, formDialog, spinner, emptyState } from '../ui.js?v=0.14.0';
-import { icon } from '../icons.js?v=0.14.0';
-import { api } from '../api.js?v=0.14.0';
-import { me } from '../state.js?v=0.14.0';
-import { buildForm } from '../form.js?v=0.14.0';
-import { renderReport, logoDataUrl } from '../report.js?v=0.14.0';
+import { h, clear, pill, fmtDate, fmtDateTime, toast, formDialog, spinner, emptyState } from '../ui.js?v=0.15.0';
+import { icon } from '../icons.js?v=0.15.0';
+import { api } from '../api.js?v=0.15.0';
+import { me } from '../state.js?v=0.15.0';
+import { buildForm } from '../form.js?v=0.15.0';
+import { renderReport, logoDataUrl } from '../report.js?v=0.15.0';
 
 const TAB_LABEL = { schedule: 'Schedule / day screens', register: 'Attendance register', students: 'Students', kits: 'Kits', results: 'Results', people: 'Follow-ups & support', report: 'Report notes below' };
 

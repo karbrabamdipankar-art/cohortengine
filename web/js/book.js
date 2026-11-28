@@ -1,6 +1,6 @@
 // Public appointment booking (no sign-in): book.html?c=CODE — pick a free time, give name and mobile number.
-import { h, clear } from './ui.js?v=0.14.0';
-import { call } from './api.js?v=0.14.0';
+import { h, clear } from './ui.js?v=0.15.0';
+import { call } from './api.js?v=0.15.0';
 
 const box = document.getElementById('box');
 const code = new URLSearchParams(location.search).get('c') || '';

@@ -1,9 +1,9 @@
 // Batch tabs for 2a: Assessments (marks grid) and Certificates (eligibility, issue, print, file PDFs).
-import { h, clear, pill, fmtDate, toast, confirmDialog, formDialog, spinner, emptyState } from '../ui.js?v=0.14.0';
-import { api, saveBase64 } from '../api.js?v=0.14.0';
-import { can } from '../state.js?v=0.14.0';
-import { renderCertificates } from '../certificate.js?v=0.14.0';
-import { logoDataUrl } from '../report.js?v=0.14.0';
+import { h, clear, pill, fmtDate, toast, confirmDialog, formDialog, spinner, emptyState } from '../ui.js?v=0.15.0';
+import { api, saveBase64 } from '../api.js?v=0.15.0';
+import { can } from '../state.js?v=0.15.0';
+import { renderCertificates } from '../certificate.js?v=0.15.0';
+import { logoDataUrl } from '../report.js?v=0.15.0';
 
 const RESULT_PILL = { Pass: 'green', Fail: 'red', Absent: 'grey' };
 const parseComps = (s) => String(s || '').split(',').map((x) => x.trim()).filter(Boolean).map((x) => {

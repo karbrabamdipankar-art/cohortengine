@@ -1,15 +1,16 @@
 // Batches: create, allot trainers and students, generate and adjust the day-by-day schedule.
-import { h, clear, pill, fmtDate, toast, confirmDialog, formDialog, spinner, emptyState } from '../ui.js?v=0.14.0';
-import { icon } from '../icons.js?v=0.14.0';
-import { mountList } from '../listPage.js?v=0.14.0';
-import { api } from '../api.js?v=0.14.0';
-import { buildForm } from '../form.js?v=0.14.0';
-import { state, can, listOptions, centreCode, centreOptions, projectOptions, courseOptions, trainerOptions, trainerName, courseName } from '../state.js?v=0.14.0';
-import { kitsTab, resultsTab, peopleTab } from './batchOutcomes.js?v=0.14.0';
-import { assessTab, certTab } from './batchAssess.js?v=0.14.0';
-import { feedbackTab } from './batchFeedback.js?v=0.14.0';
-import { feesTab } from './feeAccount.js?v=0.14.0';
-import { reportTab } from './batchReport.js?v=0.14.0';
+import { h, clear, pill, fmtDate, toast, confirmDialog, formDialog, spinner, emptyState } from '../ui.js?v=0.15.0';
+import { icon } from '../icons.js?v=0.15.0';
+import { mountList } from '../listPage.js?v=0.15.0';
+import { api } from '../api.js?v=0.15.0';
+import { buildForm } from '../form.js?v=0.15.0';
+import { state, can, listOptions, centreCode, centreOptions, projectOptions, courseOptions, trainerOptions, trainerName, courseName } from '../state.js?v=0.15.0';
+import { kitsTab, resultsTab, peopleTab } from './batchOutcomes.js?v=0.15.0';
+import { assessTab, certTab } from './batchAssess.js?v=0.15.0';
+import { feedbackTab } from './batchFeedback.js?v=0.15.0';
+import { feesTab } from './feeAccount.js?v=0.15.0';
+import { stipendsTab } from './batchStipends.js?v=0.15.0';
+import { reportTab } from './batchReport.js?v=0.15.0';
 
 export const MODULE = 'batches';
 const STATUS_PILL = { Planned: 'grey', Enrolling: 'blue', Running: 'purple', Completed: 'green', Closed: 'green', Cancelled: 'red' };
@@ -128,6 +129,7 @@ function openBatch(record, ctx) {
       if (can('assessments')) tabs.push(['assess', 'Assessments'], ['certs', 'Certificates'], ['results', 'External results']);
       if (can('feedback')) tabs.push(['feedback', 'Feedback']);
       if (can('fees')) tabs.push(['fees', 'Fees']);
+      if (can('stipends')) tabs.push(['stipends', 'Stipends']);
       tabs.push(['people', 'Follow-ups & support']);
       if (can('reports')) tabs.push(['report', 'Final report']);
     }
@@ -146,6 +148,7 @@ function openBatch(record, ctx) {
     if (tab === 'certs') certTab(body, b.id);
     if (tab === 'feedback') feedbackTab(body, b.id);
     if (tab === 'fees') feesTab(body, b.id);
+    if (tab === 'stipends') stipendsTab(body, b.id);
     if (tab === 'people') peopleTab(body, b.id);
     if (tab === 'report') reportTab(body, b.id, (t) => { tab = t; render(); });
   }

@@ -21,7 +21,7 @@ export async function call(action, payload = {}) {
   let res;
   try {
     if (DEMO) {
-      mock = mock || (await import('./mock.js?v=0.14.0'));
+      mock = mock || (await import('./mock.js?v=0.15.0'));
       res = await mock.handle(JSON.parse(JSON.stringify(req)));
     } else {
       // text/plain body = "simple" request, so no CORS preflight against Apps Script.
@@ -160,5 +160,12 @@ export const api = {
   feeRefundDecide: (payload) => call('fee.refundDecide', payload),
   feeCancelReceipt: (receipt_id, reason) => call('fee.cancelReceipt', { receipt_id, reason }),
   feeDues: (payload = {}) => call('fee.dues', payload),
-  feeCollection: (payload) => call('fee.collection', payload)
+  feeCollection: (payload) => call('fee.collection', payload),
+  stpCalc: (payload) => call('stp.calc', payload),
+  stpRun: (id) => call('stp.run', { id }),
+  stpAction: (payload) => call('stp.action', payload),
+  stpPay: (payload) => call('stp.pay', payload),
+  stpBankSheet: (id) => call('stp.bankSheet', { id }),
+  stpRuns: (payload = {}) => call('stp.runs', payload),
+  stpRegister: (payload) => call('stp.register', payload)
 };
