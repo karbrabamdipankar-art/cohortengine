@@ -1,10 +1,10 @@
 // Daily reports & photos (#/daily): every past training day with its daily report and class photos,
 // filtered by dates, centre, batch and report status. Opening a row goes to that day's screen.
-import { h, clear, pill, fmtDate, fmtDateTime, spinner, emptyState } from '../ui.js?v=0.20.0';
-import { icon } from '../icons.js?v=0.20.0';
-import { api } from '../api.js?v=0.20.0';
-import { state, centreOptions } from '../state.js?v=0.20.0';
-import { setTopTabs } from '../shell.js?v=0.20.0';
+import { h, clear, pill, fmtDate, fmtDateTime, spinner, emptyState } from '../ui.js?v=0.20.1';
+import { icon } from '../icons.js?v=0.20.1';
+import { api } from '../api.js?v=0.20.1';
+import { state, centreOptions } from '../state.js?v=0.20.1';
+import { setTopTabs } from '../shell.js?v=0.20.1';
 
 export const MODULE = 'daily_reports';
 

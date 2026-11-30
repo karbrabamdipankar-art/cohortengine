@@ -1,11 +1,11 @@
 // Attendance & daily training: day board (#/attendance) and the day screen (#/attendance/<sessionId>)
 // with trainer check-in, one-tap attendance, stamped class photos and the daily report.
-import { h, clear, pill, fmtDate, fmtDateTime, toast, confirmDialog, spinner, emptyState } from '../ui.js?v=0.20.0';
-import { icon } from '../icons.js?v=0.20.0';
-import { api, DEMO } from '../api.js?v=0.20.0';
-import { state, centreCode, me } from '../state.js?v=0.20.0';
-import { setTopTabs } from '../shell.js?v=0.20.0';
-import { getPosition, processPhoto, stampLines } from '../photo.js?v=0.20.0';
+import { h, clear, pill, fmtDate, fmtDateTime, toast, confirmDialog, spinner, emptyState } from '../ui.js?v=0.20.1';
+import { icon } from '../icons.js?v=0.20.1';
+import { api, DEMO } from '../api.js?v=0.20.1';
+import { state, centreCode, me } from '../state.js?v=0.20.1';
+import { setTopTabs } from '../shell.js?v=0.20.1';
+import { getPosition, processPhoto, stampLines } from '../photo.js?v=0.20.1';
 
 export const MODULE = 'attendance';
 const LABEL = { P: 'Present', A: 'Absent', L: 'Late' };
@@ -149,7 +149,7 @@ async function dayScreen(view, sessionId) {
     const editable = d.can_mark && d.can_record && d.session.status !== 'Cancelled';
     const counts = { P: 0, A: 0, L: 0 };
     Object.values(marks).forEach((m) => { counts[m] = (counts[m] || 0) + 1; });
-    const saved = Object.keys(d.attendance).length;
+    const savedCount = Object.keys(d.attendance).length;
     const summary = h('div', { class: 'att-summary' },
       pill(`${counts.P} present`, 'green'), pill(`${counts.L} late`, 'orange'), pill(`${counts.A} absent`, 'red'),
       h('span', { class: 'muted' }, ` of ${d.roster.length}`));
@@ -166,10 +166,10 @@ async function dayScreen(view, sessionId) {
       catch (e) { if (!queuedErr(e)) toast(e.message, 'error'); save.disabled = false; save.textContent = 'Save attendance'; }
     } }, 'Save attendance');
     return h('div', { class: 'card card-pad day-card' },
-      h('div', { class: 'card-title' }, icon('attendance', 16), 'Attendance', saved ? h('span', { class: 'pill pill-green', style: { marginLeft: '6px' } }, 'Saved') : null),
+      h('div', { class: 'card-title' }, icon('attendance', 16), 'Attendance', savedCount ? h('span', { class: 'pill pill-green', style: { marginLeft: '6px' } }, 'Saved') : null),
       !d.roster.length ? h('div', { class: 'muted' }, 'No students in this batch yet.') : [
         h('div', { class: 'day-row' }, summary, editable ? h('button', { class: 'btn btn-light btn-sm', onclick: () => { d.roster.forEach((r) => { marks[r.student_id] = 'P'; }); dirty = true; render(); } }, 'Mark all present') : null),
-        dirty && editable ? h('div', { class: 'form-note' }, saved ? 'You have unsaved changes.' : 'Everyone starts as Present. Tap A for absent or L for late, then save.') : null,
+        dirty && editable ? h('div', { class: 'form-note' }, savedCount ? 'You have unsaved changes.' : 'Everyone starts as Present. Tap A for absent or L for late, then save.') : null,
         list,
         editable ? h('div', { class: 'sticky-save' }, save) : null
       ]);

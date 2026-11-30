@@ -1,9 +1,9 @@
 // App shell: sidebar (labels → icon rail → drawer), top bar, profile menu.
-import { h, clear, avatar } from './ui.js?v=0.20.0';
-import { icon } from './icons.js?v=0.20.0';
-import { state, can, me, roleLabel } from './state.js?v=0.20.0';
-import { DEMO, api } from './api.js?v=0.20.0';
-import * as offline from './offline.js?v=0.20.0';
+import { h, clear, avatar } from './ui.js?v=0.20.1';
+import { icon } from './icons.js?v=0.20.1';
+import { state, can, me, roleLabel } from './state.js?v=0.20.1';
+import { DEMO, api } from './api.js?v=0.20.1';
+import * as offline from './offline.js?v=0.20.1';
 
 /** Modules that have a real page in this build. Everything else shows "coming soon". */
 export const BUILT = {

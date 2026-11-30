@@ -18,7 +18,7 @@
  *   P.lock(fn) → fn()
  * Keep this file free of `?.` / `??` (older Apps Script parsers) and of platform globals.
  */
-var CE_VERSION = '0.20.0';
+var CE_VERSION = '0.20.1';
 
 /* ====================================================================== */
 /* Schema                                                                 */

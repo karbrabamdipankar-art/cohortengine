@@ -1,6 +1,6 @@
 // Public feedback form (no sign-in): feedback.html?c=CODE. Students confirm their registered mobile number.
-import { h, clear } from './ui.js?v=0.20.0';
-import { call } from './api.js?v=0.20.0';
+import { h, clear } from './ui.js?v=0.20.1';
+import { call } from './api.js?v=0.20.1';
 
 const box = document.getElementById('box');
 const code = new URLSearchParams(location.search).get('c') || '';
