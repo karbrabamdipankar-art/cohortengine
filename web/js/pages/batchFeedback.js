@@ -1,6 +1,6 @@
 // Batch → Feedback tab: create a link per form, share it, watch responses, see the summary.
-import { h, clear, pill, fmtDate, toast, formDialog, spinner, emptyState } from '../ui.js?v=0.20.1';
-import { api } from '../api.js?v=0.20.1';
+import { h, clear, pill, fmtDate, toast, formDialog, spinner, emptyState } from '../ui.js?v=0.20.2';
+import { api } from '../api.js?v=0.20.2';
 
 /** Bars and comments for one form's summary (also used on the Feedback page). */
 export function summaryView(s) {

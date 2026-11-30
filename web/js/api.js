@@ -1,7 +1,7 @@
 // API client. Talks to the Apps Script web app, or to the in-browser demo backend
 // when config.js has no API_URL.
 
-import * as offline from './offline.js?v=0.20.1';
+import * as offline from './offline.js?v=0.20.2';
 
 const cfg = window.COHORT_CONFIG || {};
 // ?demo in the address forces demo mode (browser-only data) — handy for training and testing.
@@ -22,7 +22,7 @@ export const hasToken = () => !!token;
 async function post(req) {
   if (window.__ceForceOffline) throw new Error('offline (test)'); // test hook: simulate no network
   if (DEMO) {
-    mock = mock || (await import('./mock.js?v=0.20.1'));
+    mock = mock || (await import('./mock.js?v=0.20.2'));
     return mock.handle(JSON.parse(JSON.stringify(req)));
   }
   // text/plain body = "simple" request, so no CORS preflight against Apps Script.
@@ -94,7 +94,7 @@ export const api = {
   batchUnenroll: (payload) => call('batch.unenroll', payload),
   batchGenerate: (batch_id) => call('batch.generate', { batch_id }),
   sessionUpdate: (payload) => call('session.update', payload),
-  importStudents: (rows, defaults, commit) => call('students.import', { rows, defaults, commit }),
+  importStudents: (rows, defaults, commit, allow) => call('students.import', { rows, defaults, commit, allow }),
   sessionsDay: (date) => call('sessions.day', { date }),
   dailyLog: (p) => call('daily.log', p),
   sessionDetail: (session_id) => call('session.detail', { session_id }),

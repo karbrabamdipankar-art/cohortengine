@@ -1,8 +1,8 @@
 // Trainers: profile, linked sign-in account, courses & centres, pay, bank (encrypted).
-import { h, avatar, pill, isTrue } from '../ui.js?v=0.20.1';
-import { mountList, activeToggle } from '../listPage.js?v=0.20.1';
-import { api } from '../api.js?v=0.20.1';
-import { state, can, me, listOptions, centreCode, centreOptions, courseOptions } from '../state.js?v=0.20.1';
+import { h, avatar, pill, isTrue } from '../ui.js?v=0.20.2';
+import { mountList, activeToggle } from '../listPage.js?v=0.20.2';
+import { api } from '../api.js?v=0.20.2';
+import { state, can, me, listOptions, centreCode, centreOptions, courseOptions } from '../state.js?v=0.20.2';
 
 export const MODULE = 'trainers';
 const isActive = (r) => isTrue(r.active);

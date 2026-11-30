@@ -1,12 +1,12 @@
 // Stipends: all monthly runs (with approvals), register, rules.
-import { h, clear, pill, fmtDate, toast, spinner, emptyState, openPanel, isTrue } from '../ui.js?v=0.20.1';
-import { icon } from '../icons.js?v=0.20.1';
-import { api } from '../api.js?v=0.20.1';
-import { state, can, courseName } from '../state.js?v=0.20.1';
-import { setTopTabs } from '../shell.js?v=0.20.1';
-import { buildForm } from '../form.js?v=0.20.1';
-import { inr } from '../bill.js?v=0.20.1';
-import { runView, RUN_PILL, monthLabel } from './batchStipends.js?v=0.20.1';
+import { h, clear, pill, fmtDate, toast, spinner, emptyState, openPanel, isTrue } from '../ui.js?v=0.20.2';
+import { icon } from '../icons.js?v=0.20.2';
+import { api } from '../api.js?v=0.20.2';
+import { state, can, courseName } from '../state.js?v=0.20.2';
+import { setTopTabs } from '../shell.js?v=0.20.2';
+import { buildForm } from '../form.js?v=0.20.2';
+import { inr } from '../bill.js?v=0.20.2';
+import { runView, RUN_PILL, monthLabel } from './batchStipends.js?v=0.20.2';
 
 export const MODULE = 'stipends';
 const BASIS = [{ value: 'per_day', label: 'Per day attended' }, { value: 'per_month', label: 'Per month (if attendance is enough)' }, { value: 'lump_sum', label: 'Once, when training is completed' }];

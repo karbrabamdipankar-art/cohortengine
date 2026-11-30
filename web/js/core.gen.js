@@ -18,7 +18,7 @@
  *   P.lock(fn) → fn()
  * Keep this file free of `?.` / `??` (older Apps Script parsers) and of platform globals.
  */
-var CE_VERSION = '0.20.1';
+var CE_VERSION = '0.20.2';
 
 /* ====================================================================== */
 /* Schema                                                                 */
@@ -689,6 +689,7 @@ var CE_HOOKS = {
     validate: function (P, user, merged, current, isNew, data) {
       if (data.phone !== undefined) { data.phone = ce_digits(data.phone); merged.phone = data.phone; }
       if (String(merged.phone).replace(/\D/g, '').length < 10) throw ce_err('validation', 'Phone number should have at least 10 digits.');
+      if (data.ee_reg_no && ce_isPlaceholder(data.ee_reg_no)) { data.ee_reg_no = ''; merged.ee_reg_no = ''; } // "NA" is not a number
       if (merged.ee_reg_no) {
         var reg = String(merged.ee_reg_no).toLowerCase();
         var dup = ce_live(P.store.all('Students')).filter(function (s) { return String(s.ee_reg_no).toLowerCase() === reg && String(s.id) !== String(merged.id || ''); })[0];
@@ -2508,36 +2509,132 @@ function ce_finBillDownload(P, user, p) {
 var CE_IMPORT_FIELDS = ['name', 'gender', 'dob', 'phone', 'alt_phone', 'email', 'guardian_name', 'guardian_phone', 'address',
   'district', 'pincode', 'qualification', 'category', 'disability', 'ee_reg_no', 'referred_on', 'currently_employed', 'id_type', 'id_number', 'notes'];
 
-/** p: { rows: [{field: value}], defaults: { project_id, centre_id, ee_centre_id }, commit } */
+/** "NA", "-", "nil", "pending"… typed where there is no registration number: the same as blank. */
+function ce_isPlaceholder(v) {
+  v = String(v || '').trim();
+  return !/[a-z0-9]/i.test(v) || /^(n\.?\s*\/?\s*a\.?|nil|none|null|no|not\s*(available|applicable|given|registered|yet)|pending|applied|awaited|unknown|x+|0+)$/i.test(v);
+}
+
+/** Reads one mobile cell. Returns { phone, other } or { error }: a second number in the cell goes to "other". */
+function ce_importPhone(v) {
+  var raw = String(v || '').trim();
+  if (!raw) return { error: 'Mobile is empty' };
+  if (/\de\s*\+?\s*\d+$/i.test(raw)) return { error: 'Mobile “' + raw + '” was shortened by Excel, so the real digits are lost. Format the column as Number with 0 decimals (or Text) and save the file again' };
+  var tidy = function (x) {
+    x = String(x).trim().replace(/\.0+$/, '');
+    var plus = x.charAt(0) === '+', d = x.replace(/\D/g, '');
+    if (plus && d.indexOf('91') !== 0) return d.length >= 8 && d.length <= 15 ? '+' + d : d; // a number from another country
+    if (d.length === 12 && d.indexOf('91') === 0) d = d.slice(2);
+    if (d.length === 14 && d.indexOf('0091') === 0) d = d.slice(4);
+    if (d.length === 11 && d.charAt(0) === '0') d = d.slice(1);
+    return d;
+  };
+  var good = function (d) { return d.length === 10 || d.charAt(0) === '+'; };
+  var whole = tidy(raw);
+  if (good(whole)) return { phone: whole };
+  var parts = raw.split(/[\/,;|&\n]|\bor\b|\band\b/i).map(tidy).filter(Boolean);
+  if (parts.length === 1 && parts[0].length === 20) parts = [parts[0].slice(0, 10), parts[0].slice(10)];
+  var ok = parts.filter(good);
+  if (ok.length) return { phone: ok[0], other: ok[1] || '' };
+  return { error: 'Mobile “' + raw + '” has ' + raw.replace(/\D/g, '').length + ' digits; it should have 10' };
+}
+
+/**
+ * Student list import. p: { rows: [{ …fields, _row: line in the person's file }], defaults, commit, allow: [file rows] }
+ * Duplicates always say which data clash and with whom. A shared mobile with a different name is only a
+ * question (can_import): it goes in when the person lists that row in p.allow.
+ */
 function ce_importStudents(P, user, p) {
   ce_require(P, user, 'students', 'create');
   var rows = p.rows || [];
   if (rows.length > 2000) throw ce_err('validation', 'Please import at most 2,000 rows at a time.');
   var defaults = p.defaults || {};
-  var existing = ce_live(P.store.all('Students'));
+  // Someone limited to some centres / projects would not see students saved without one.
+  if (user.role !== 'super_admin' && ce_ids(user.centre_ids).length && !defaults.centre_id) throw ce_err('validation', 'Choose the centre first (click Back). Students saved without a centre would not be visible to you.');
+  if (user.role !== 'super_admin' && ce_ids(user.project_ids).length && !defaults.project_id) throw ce_err('validation', 'Choose the project first (click Back). Students saved without a project would not be visible to you.');
+  var allow = {};
+  (p.allow || []).forEach(function (x) { allow[String(x)] = true; });
+  var centres = {};
+  ce_live(P.store.all('Centres')).forEach(function (c) { centres[c.id] = c; });
+  var nameKey = function (v) { return String(v || '').toLowerCase().replace(/[\s.,'’\-]/g, ''); };
+  var push = function (map, k, v) { (map[k] = map[k] || []).push(v); };
+  var regKey = function (v) { return ce_isPlaceholder(v) ? '' : String(v).trim().toLowerCase(); };
+  var phoneKey = function (v) { var d = String(v || '').replace(/\D/g, ''); return d.length >= 8 ? d.slice(-10) : ''; };
   var byPhone = {}, byReg = {};
-  existing.forEach(function (s) { if (s.phone) byPhone[ce_digits(s.phone).slice(-10)] = s; if (s.ee_reg_no) byReg[String(s.ee_reg_no).toLowerCase()] = s; });
-  var seenPhone = {}, seenReg = {};
-  var report = { total: rows.length, valid: 0, errors: [], duplicates: [], warnings: [], inserted: [] };
-  var ok = [];
-  rows.forEach(function (raw, i) {
+  ce_live(P.store.all('Students')).forEach(function (s) {
+    if (phoneKey(s.phone)) push(byPhone, phoneKey(s.phone), { student: s, name: s.name });
+    if (regKey(s.ee_reg_no)) push(byReg, regKey(s.ee_reg_no), { student: s, name: s.name });
+  });
+  var report = { total: rows.length, valid: 0, errors: [], duplicates: [], warnings: [], alerts: [], inserted: [] };
+
+  var list = rows.map(function (raw, i) {
     var r = {};
     CE_IMPORT_FIELDS.forEach(function (f) { if (raw[f] !== undefined && raw[f] !== null) r[f] = String(raw[f]).trim(); });
-    var line = i + 2; // header is line 1
-    var msgs = [];
-    if (!r.name) msgs.push('name is missing');
-    var phone = ce_digits(r.phone);
-    if (phone.replace(/\D/g, '').length < 10) msgs.push('phone is missing or too short');
-    if (r.dob && isNaN(ce_dateToUTC(r.dob))) msgs.push('date of birth must be YYYY-MM-DD');
+    return { line: Number(raw._row) || i + 2, r: r }; // header is line 1
+  });
+
+  // The same "registration no." on many different people is not a registration number (usually the office name in the wrong column).
+  var counts = {}, filled = 0, notReg = {};
+  list.forEach(function (x) {
+    var k = regKey(x.r.ee_reg_no);
+    if (!k) return;
+    filled++;
+    counts[k] = counts[k] || { n: 0, names: {}, value: x.r.ee_reg_no };
+    counts[k].n++; counts[k].names[nameKey(x.r.name)] = true;
+  });
+  Object.keys(counts).forEach(function (k) {
+    var c = counts[k];
+    if (c.n < 3 || c.n * 2 < filled || Object.keys(c.names).length < 2) return;
+    notReg[k] = true;
+    report.alerts.push('“' + c.value + '” is the Exchange registration no. of ' + c.n + ' rows in this file. It does not look like a registration number, so it will not be used as one. If that column is something else (for example the Exchange name), click Back and set it to “ignore”.');
+  });
+
+  var seenPhone = {}, seenReg = {};
+  var describe = function (m) { // what the person may see of the record a row clashes with
+    if (m.line) return { row: m.line, name: m.name, phone: m.r.phone || '', ee_reg_no: m.r.ee_reg_no || '', dob: m.r.dob || '' };
+    var s = m.student, code = (centres[s.centre_id] || {}).code || '';
+    if (!ce_inScope(P, user, CE_ENTITIES.students, s)) return { id: s.id, name: '', centre: code, hidden: true };
+    return { id: s.id, name: s.name, centre: code, status: s.status || '', phone: s.phone || '', ee_reg_no: s.ee_reg_no || '', dob: String(s.dob || '').slice(0, 10) };
+  };
+  var ok = [];
+  list.forEach(function (x) {
+    var r = x.r, line = x.line, msgs = [];
+    if (!r.name) msgs.push('Name is empty');
+    var ph = ce_importPhone(r.phone);
+    if (ph.error) msgs.push(ph.error);
+    if (r.dob && isNaN(ce_dateToUTC(r.dob))) msgs.push('Date of birth “' + r.dob + '” cannot be read as a date; use DD/MM/YYYY');
     if (msgs.length) { report.errors.push({ row: line, name: r.name || '', messages: msgs }); return; }
-    var key10 = phone.slice(-10);
-    var reg = String(r.ee_reg_no || '').toLowerCase();
-    var dup = byPhone[key10] || (reg && byReg[reg]);
-    if (dup) { report.duplicates.push({ row: line, name: r.name, existing_id: dup.id, existing_name: dup.name, reason: byPhone[key10] ? 'same phone' : 'same registration no.' }); return; }
-    if (seenPhone[key10] || (reg && seenReg[reg])) { report.duplicates.push({ row: line, name: r.name, existing_id: '', existing_name: 'row ' + (seenPhone[key10] || seenReg[reg]), reason: 'repeated in this file' }); return; }
-    seenPhone[key10] = line; if (reg) seenReg[reg] = line;
+    r.phone = ph.phone;
+    if (ph.other && !r.alt_phone) r.alt_phone = ph.other;
+    if (r.ee_reg_no && ce_isPlaceholder(r.ee_reg_no)) {
+      report.warnings.push({ row: line, name: r.name, message: 'registration no. “' + r.ee_reg_no + '” is treated as blank' });
+      r.ee_reg_no = '';
+    } else if (notReg[regKey(r.ee_reg_no)]) r.ee_reg_no = '';
+    var key10 = phoneKey(r.phone), reg = regKey(r.ee_reg_no);
+    var matches = [], sure = false;
+    var idOf = function (m) { return m.line ? 'r' + m.line : m.student.id; };
+    (byPhone[key10] || []).concat(seenPhone[key10] || []).forEach(function (m) {
+      var sameName = nameKey(m.name) === nameKey(r.name);
+      if (sameName) sure = true;
+      matches.push({ key: idOf(m), fields: sameName ? ['phone', 'name'] : ['phone'], other: describe(m) });
+    });
+    if (reg) (byReg[reg] || []).concat(seenReg[reg] || []).forEach(function (m) {
+      sure = true;
+      var hit = matches.filter(function (y) { return y.key === idOf(m); })[0];
+      if (hit) hit.fields.push('ee_reg_no');
+      else matches.push({ key: idOf(m), fields: nameKey(m.name) === nameKey(r.name) ? ['ee_reg_no', 'name'] : ['ee_reg_no'], other: describe(m) });
+    });
+    if (matches.length && (sure || !allow[String(line)])) {
+      report.duplicates.push({
+        row: line, name: r.name, phone: r.phone, ee_reg_no: r.ee_reg_no || '', dob: r.dob || '', can_import: !sure,
+        matches: matches.map(function (m) { return { fields: m.fields, other: m.other }; })
+      });
+      if (!sure) push(seenPhone, key10, { line: line, name: r.name, r: r }); // a third person on this mobile is compared with this row too
+      return;
+    }
+    push(seenPhone, key10, { line: line, name: r.name, r: r });
+    if (reg) push(seenReg, reg, { line: line, name: r.name, r: r });
     if (!r.ee_reg_no) report.warnings.push({ row: line, name: r.name, message: 'no Employment Exchange registration no.' });
-    r.phone = phone;
     ok.push(r);
   });
   report.valid = ok.length;

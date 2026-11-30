@@ -1,6 +1,6 @@
 // Courses: units (lesson plan), kit, certificate issuer, external tests/courses, fee & stipend switches.
-import { h, pill, isTrue } from '../ui.js?v=0.20.1';
-import { mountList, activeToggle } from '../listPage.js?v=0.20.1';
+import { h, pill, isTrue } from '../ui.js?v=0.20.2';
+import { mountList, activeToggle } from '../listPage.js?v=0.20.2';
 
 export const MODULE = 'courses';
 const isActive = (r) => isTrue(r.active);

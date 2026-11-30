@@ -1,8 +1,8 @@
 // Import students from a CSV file or cells pasted from Excel / Google Sheets.
 // Steps: 1) choose project/centre + load data, 2) match columns, 3) check (dry run), 4) import.
-import { h, clear, openPanel, toast, spinner } from '../ui.js?v=0.20.1';
-import { api } from '../api.js?v=0.20.1';
-import { state, centreOptions, projectOptions } from '../state.js?v=0.20.1';
+import { h, clear, openPanel, toast, spinner } from '../ui.js?v=0.20.2';
+import { api } from '../api.js?v=0.20.2';
+import { state, centreOptions, projectOptions } from '../state.js?v=0.20.2';
 
 const FIELDS = [
   ['', '— ignore —'], ['name', 'Full name'], ['phone', 'Mobile'], ['ee_reg_no', 'Exchange registration no.'], ['gender', 'Gender'],
@@ -14,25 +14,27 @@ const FIELDS = [
 
 // Header words → field. Checked in order; first match wins.
 const GUESS = [
-  [/reg(istration)?\.?\s*(no|number|#)|exchange|ee\s*no|card\s*no/i, 'ee_reg_no'],
+  [/(father|mother|guardian|parent|emergency).*(mobile|phone|contact|cell|no\b|number)|emergency\s*contact/i, 'guardian_phone'],
   [/guardian|father|mother|parent/i, 'guardian_name'],
-  [/alt|alternate|second(ary)?\s*(phone|mobile)/i, 'alt_phone'],
-  [/mobile|phone|contact|cell/i, 'phone'],
-  [/^(full\s*)?name|candidate|student|applicant/i, 'name'],
-  [/gender|sex/i, 'gender'],
-  [/d\.?\s*o\.?\s*b|birth/i, 'dob'],
-  [/qualif|education|edu/i, 'qualification'],
+  [/aadhaa?r|adhaa?r|epic|voter/i, 'id_number'],
+  [/id\s*type/i, 'id_type'],
+  [/\breg(istration|istn|n|d)?\b\.?\s*(no|num|number|#|id\b)|\b(exchange|ee|employment)\b.*\b(card|reg\w*)\b\.?\s*(no|num|number|#)?\s*\.?$|\bee\s*no\b/i, 'ee_reg_no'],
+  [/\balt(ernate|ernative)?\b|second(ary)?\s*(phone|mobile|contact)/i, 'alt_phone'],
   [/e-?mail/i, 'email'],
   [/address|village|locality/i, 'address'],
+  [/mobile|phone|contact\s*(no|num|number|#)|^contact$|cell/i, 'phone'],
+  [/^(full\s*)?name$|name\s*of\s*(the\s*)?(candidate|student|applicant|trainee|participant)|^(candidate|student|applicant|trainee|participant)('?s)?(\s*(full\s*)?name)?$|^full\s*name/i, 'name'],
+  [/gender|\bsex\b/i, 'gender'],
+  [/d\.?\s*o\.?\s*b\b|birth/i, 'dob'],
+  [/qualif|education/i, 'qualification'],
   [/district/i, 'district'],
-  [/pin\s*(code)?|postal/i, 'pincode'],
+  [/\bpin\b\s*(code)?|postal/i, 'pincode'],
   [/category|caste/i, 'category'],
   [/disab|pwd/i, 'disability'],
-  [/referr?ed|referral\s*date/i, 'referred_on'],
-  [/employed|employment\s*status/i, 'currently_employed'],
-  [/aadhaar|aadhar|id\s*(no|number)|epic|voter/i, 'id_number'],
-  [/id\s*type/i, 'id_type'],
-  [/remark|note/i, 'notes']
+  [/referr?ed\s*(on|date)|referral\s*date/i, 'referred_on'],
+  [/\bemployed\b|employment\s*status/i, 'currently_employed'],
+  [/\bid\s*(no|number)\b/i, 'id_number'],
+  [/remark|\bnotes?\b/i, 'notes']
 ];
 
 const TEMPLATE = 'Name,Mobile,Exchange Registration No,Gender,Date of Birth,Qualification,Father/Guardian,District,Address,Aadhaar\n' +
@@ -72,7 +74,8 @@ export function openImport({ onDone }) {
         s.headers = parsed[0].map((x) => x.trim());
         s.rows = parsed.slice(1).filter((r) => r.some((c) => String(c).trim() !== ''));
         s.defaults = { project_id: proj.value, centre_id: cen.value, ee_centre_id: cen.value };
-        s.mapping = s.headers.map(guessField);
+        s.mapping = guessAll(s.headers);
+        s.ticked = new Set();
         step2();
       } }, 'Next: match columns'),
       h('button', { class: 'btn btn-text', onclick: () => panel.close() }, 'Cancel')));
@@ -105,7 +108,7 @@ export function openImport({ onDone }) {
 
   function records() {
     return s.rows.map((r) => {
-      const o = {};
+      const o = { _row: r.line }; // the row number the person sees in their own file
       s.mapping.forEach((f, i) => { if (f) o[f] = normalise(f, r[i]); });
       if (o.id_number && !o.id_type) o.id_type = 'Aadhaar';
       return o;
@@ -118,17 +121,20 @@ export function openImport({ onDone }) {
     let rep;
     try { rep = await api.importStudents(records(), s.defaults, false); }
     catch (e) { panel.setBody(h('div', { class: 'form-error-box' }, e.message)); panel.setFooter(h('button', { class: 'btn btn-text', onclick: step2 }, 'Back')); return; }
-    panel.setBody(report(rep, false));
-    panel.setFooter(h('div', { style: { display: 'flex', gap: '10px' } },
-      h('button', { class: 'btn btn-text', onclick: step2 }, 'Back'),
-      h('button', { class: 'btn btn-green', disabled: !rep.valid, onclick: commit }, `Import ${rep.valid} student${rep.valid === 1 ? '' : 's'}`)));
+    const go = h('button', { class: 'btn btn-green', onclick: () => commit([...s.ticked]) });
+    const count = () => { const n = rep.valid + s.ticked.size; go.textContent = `Import ${n} student${n === 1 ? '' : 's'}`; go.disabled = !n; };
+    const can = new Set(rep.duplicates.filter((d) => d.can_import).map((d) => d.row));
+    s.ticked = new Set([...s.ticked].filter((r) => can.has(r)));
+    panel.setBody(report(rep, false, s.ticked, count));
+    count();
+    panel.setFooter(h('div', { style: { display: 'flex', gap: '10px' } }, h('button', { class: 'btn btn-text', onclick: step2 }, 'Back'), go));
   }
 
-  async function commit() {
+  async function commit(allow) {
     panel.setBody(h('div', { style: { padding: '30px' } }, spinner(), ' Importing…'));
     panel.setFooter(null);
     try {
-      const rep = await api.importStudents(records(), s.defaults, true);
+      const rep = await api.importStudents(records(), s.defaults, true, allow);
       panel.setBody(report(rep, true));
       panel.setFooter(h('button', { class: 'btn btn-blue', onclick: () => panel.close() }, 'Done'));
       toast(`${rep.inserted.length} students imported`, 'success');
@@ -140,20 +146,72 @@ export function openImport({ onDone }) {
   }
 }
 
-function report(rep, done) {
-  const box = (title, kind, items, render) => items.length ? h('div', { class: 'form-section' },
-    h('div', { class: 'form-section-title' }, `${title} (${items.length})`),
-    h('div', { class: 'table-wrap' }, h('table', { class: 'grid' }, h('tbody', null, items.slice(0, 200).map((x) => h('tr', { style: { cursor: 'default' } }, render(x))))))) : null;
+const FIELD_LABEL = { phone: 'Mobile', ee_reg_no: 'Registration no.', name: 'Name' };
+
+function report(rep, done, ticked, onTick) {
+  const section = (title, count, note, ...body) => count ? h('div', { class: 'form-section' },
+    h('div', { class: 'form-section-title' }, `${title} (${count})`),
+    note ? h('div', { class: 'muted', style: { fontSize: '13px', margin: '-4px 0 8px' } }, note) : null, ...body) : null;
+  const grid = (head, rows) => h('div', { class: 'table-wrap' }, h('table', { class: 'grid' },
+    h('thead', null, h('tr', null, head.map((t) => h('th', null, t)))), h('tbody', null, rows)));
+  const plain = (cells) => h('tr', { style: { cursor: 'default' } }, cells.map((c) => h('td', { style: { verticalAlign: 'top' } }, c)));
+  const sure = rep.duplicates.filter((d) => !d.can_import), maybe = rep.duplicates.filter((d) => d.can_import);
+  const warn = rep.warnings || [];
   return h('div', null,
     h('div', { class: 'kpis', style: { marginBottom: '14px' } },
       tile(done ? 'Imported' : 'Ready to import', done ? rep.inserted.length : rep.valid, '#29ad49'),
-      tile('Duplicates (skipped)', rep.duplicates.length, '#ffa900'),
+      tile('Duplicates (skipped)', sure.length, '#ffa900'),
+      tile(done ? 'Shared mobile (not imported)' : 'Shared mobile: please check', maybe.length, '#ffa900'),
       tile('Rows with errors (skipped)', rep.errors.length, '#ff5752'),
-      tile('Warnings', rep.warnings.length, '#39a8ef')),
-    box('Rows with errors', 'red', rep.errors, (x) => [h('td', null, 'Row ' + x.row), h('td', null, x.name || '—'), h('td', { style: { color: '#c21b16' } }, x.messages.join(', '))]),
-    box('Duplicates', 'orange', rep.duplicates, (x) => [h('td', null, 'Row ' + x.row), h('td', null, x.name), h('td', { class: 'muted' }, `${x.reason}: ${x.existing_name}${x.existing_id ? ' (' + x.existing_id + ')' : ''}`)]),
-    box('Warnings', 'blue', rep.warnings, (x) => [h('td', null, 'Row ' + x.row), h('td', null, x.name), h('td', { class: 'muted' }, x.message)]),
-    !done && rep.valid ? h('div', { class: 'form-note' }, 'Nothing has been saved yet. Click “Import” to add the ready rows. You can then add them to a batch from the batch page.') : null);
+      tile('Warnings', warn.length, '#39a8ef')),
+    (rep.alerts || []).map((a) => h('div', { class: 'form-note form-warn' }, a)),
+    section('Rows with errors', rep.errors.length, 'Correct these in your file. The value that caused the problem is shown.',
+      grid(['Row', 'Name', 'Problem'], rep.errors.map((x) => plain(['Row ' + x.row, x.name || '(empty)', h('div', { style: { color: '#c21b16' } }, x.messages.map((m) => h('div', null, m)))])))),
+    section('Duplicates', sure.length, 'Same registration number, or same mobile and same name. The matching data are in red.',
+      dupTable(sure)),
+    section('Shared mobile, different name', maybe.length, done ? 'These were not ticked, so they were not imported.' : 'These look like different people using one mobile (for example a family). Tick the ones that really are different students.',
+      dupTable(maybe, done ? null : ticked, onTick),
+      done ? null : h('div', { class: 'muted', style: { fontSize: '12px', marginTop: '6px' } }, 'Students who share a mobile use their student ID in the student portal. A feedback link counts one answer per mobile in a batch.')),
+    section('Warnings', warn.length, 'These rows are still imported.',
+      grid(['Row', 'Name', 'Note'], warn.map((x) => plain(['Row ' + x.row, x.name, h('span', { class: 'muted' }, x.message)])))),
+    !done && (rep.valid || maybe.length) ? h('div', { class: 'form-note' }, 'Nothing has been saved yet. Click “Import” to add the ready rows. You can then add them to a batch from the batch page.') : null);
+}
+
+/** One block per duplicate row: the row in the person's file, and under it each record it clashes with; matching values in red. */
+function dupTable(list, ticked, onTick) {
+  if (!list.length) return null;
+  const cell = (v, hit) => h('td', { style: hit ? { color: '#c21b16', fontWeight: 600 } : {} }, v || '—');
+  const boxes = [];
+  const body = list.flatMap((d) => {
+    const all = new Set(d.matches.flatMap((m) => m.fields));
+    let tick = null;
+    if (ticked) {
+      tick = h('input', { type: 'checkbox', checked: ticked.has(d.row), 'aria-label': `Import row ${d.row}, ${d.name}`, onchange: () => { if (tick.checked) ticked.add(d.row); else ticked.delete(d.row); onTick(); } });
+      boxes.push([tick, d.row]);
+    }
+    return [
+      h('tr', { style: { cursor: 'default', background: 'var(--bg-soft-2)' } }, ticked ? h('td', null, tick) : null,
+        h('td', null, h('b', null, 'Row ' + d.row), ' in your file'), cell(d.name, all.has('name')), cell(d.phone, all.has('phone')), cell(d.ee_reg_no, all.has('ee_reg_no')), h('td', null, d.dob || '—'),
+        h('td', null, 'Same ' + [...all].map((f) => FIELD_LABEL[f].toLowerCase()).join(' and '))),
+      ...d.matches.map((m) => {
+        const o = m.other, hit = (f) => m.fields.includes(f);
+        const where = o.row ? `matches row ${o.row} in your file` : h('span', null, 'matches ', h('b', null, o.id), ' already registered');
+        return h('tr', { style: { cursor: 'default' } }, ticked ? h('td') : null, h('td', { style: { paddingLeft: '22px' } }, where),
+          o.hidden ? h('td', { colspan: 4, class: 'muted' }, o.centre ? `A student you cannot see (centre ${o.centre}). Ask that centre or a Super Admin.` : 'A student you cannot see (no centre set). Ask a Super Admin.')
+            : [cell(o.name, hit('name')), cell(o.phone, hit('phone')), cell(o.ee_reg_no, hit('ee_reg_no')), h('td', null, o.dob || '—')],
+          h('td', { class: 'muted' }, [o.hidden ? '' : o.centre, o.status, o.row ? '' : 'same ' + m.fields.map((f) => FIELD_LABEL[f].toLowerCase()).join(' and ')].filter(Boolean).join(' · ')));
+      })
+    ];
+  });
+  return h('div', null,
+    ticked && list.length > 1 ? h('button', { class: 'btn btn-light btn-sm', style: { marginBottom: '8px' }, onclick: () => {
+      const on = boxes.some(([b]) => !b.checked);
+      boxes.forEach(([b, row]) => { b.checked = on; if (on) ticked.add(row); else ticked.delete(row); });
+      onTick();
+    } }, 'Tick / untick all') : null,
+    h('div', { class: 'table-wrap' }, h('table', { class: 'grid' },
+      h('thead', null, h('tr', null, ticked ? h('th', null, 'Import') : null, ['', 'Name', 'Mobile', 'Registration no.', 'Date of birth', 'What matches'].map((t) => h('th', null, t)))),
+      h('tbody', null, body))));
 }
 
 function tile(label, value, color) {
@@ -163,6 +221,12 @@ function tile(label, value, color) {
 function guessField(header) {
   for (const [re, f] of GUESS) if (re.test(header)) return f;
   return '';
+}
+
+/** Each field is guessed for one column only; a second look-alike column starts as "ignore". */
+function guessAll(headers) {
+  const used = new Set();
+  return headers.map((hd) => { const f = guessField(hd); if (!f || used.has(f)) return ''; used.add(f); return f; });
 }
 
 function normalise(field, v) {
@@ -201,5 +265,6 @@ export function parseTable(text) {
     } else cell += c;
   }
   if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
+  rows.forEach((r, i) => { r.line = i + 1; }); // blank rows are dropped below, but keep the spreadsheet's own row numbers
   return rows.filter((r) => r.some((c) => c.trim() !== ''));
 }

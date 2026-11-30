@@ -1,8 +1,8 @@
 // Shared pieces for enquiries, tasks and complaints: record panel with a notes timeline, Kanban board, user directory.
-import { h, clear, openPanel, toast, spinner, fmtDateTime, pill } from './ui.js?v=0.20.1';
-import { api } from './api.js?v=0.20.1';
-import { buildForm } from './form.js?v=0.20.1';
-import { me } from './state.js?v=0.20.1';
+import { h, clear, openPanel, toast, spinner, fmtDateTime, pill } from './ui.js?v=0.20.2';
+import { api } from './api.js?v=0.20.2';
+import { buildForm } from './form.js?v=0.20.2';
+import { me } from './state.js?v=0.20.2';
 
 /* ---------- user directory (names for assignee pickers) ---------- */
 let dirCache = null;

@@ -877,6 +877,39 @@ ok(rAud.tables[0].rows[0].action === 'export' && /Enrolment vs target downloaded
   ok(call(A, 'daily.log', { from: '2026-11-01', to: '2099-01-01' }).data.to === call(A, 'daily.log', {}).data.today, 'future end date clipped to today');
 }
 
+// ---------- Student import: different people are not duplicates; real ones say what matches ----------
+{
+  const imp = (rows, extra = {}, t = A) => call(t, 'students.import', { rows, defaults: { centre_id: shl.id, project_id: prj.id }, ...extra }).data;
+  const four = (f) => [1, 2, 3, 4].map((i) => ({ name: 'Imp New ' + i, phone: '970000001' + i, ...f(i) }));
+  let r = imp(four(() => ({ ee_reg_no: 'Shillong' })));
+  ok(r.valid === 4 && !r.duplicates.length && r.alerts.length === 1 && /Shillong/.test(r.alerts[0]) && /4 rows/.test(r.alerts[0]), 'office name in the registration column: not duplicates, one clear alert');
+  ok(['NA', 'N/A', '-', 'nil', 'Pending', '0', 'Not available'].every((v) => { const x = imp(four(() => ({ ee_reg_no: v }))); return x.valid === 4 && !x.duplicates.length && !x.alerts.length; }), 'placeholders for no registration number are blank');
+  r = imp(four((i) => ({ phone: '9700000099' })));
+  ok(r.valid === 1 && r.duplicates.length === 3 && r.duplicates.every((d) => d.can_import && d.matches.every((m) => m.fields.join() === 'phone')) && r.duplicates[2].matches.length === 3, 'shared mobile, different names: asked, not refused; every clash listed');
+  ok(imp(four(() => ({ phone: '9700000099' })), { allow: [3, 5] }).valid === 3, 'ticked rows are accepted');
+  r = imp([{ name: 'Same Person', phone: '9700000050', _row: 7 }, { name: 'same  person.', phone: '+91 97000 00050', _row: 11 }], { allow: [11] });
+  ok(r.valid === 1 && r.duplicates[0].row === 11 && !r.duplicates[0].can_import && r.duplicates[0].matches[0].other.row === 7 && r.duplicates[0].matches[0].fields.join() === 'phone,name', 'same mobile and name is a duplicate even if ticked; file row numbers kept');
+  r = imp([{ name: 'P One', phone: '9700000060', ee_reg_no: 'EE/SHL/77' }, { name: 'P Two', phone: '9700000061', ee_reg_no: 'ee/shl/77' }], { allow: [3] });
+  ok(r.valid === 1 && !r.duplicates[0].can_import && r.duplicates[0].matches[0].fields.join() === 'ee_reg_no' && r.duplicates[0].matches[0].other.name === 'P One', 'same registration number is a duplicate and names the other row');
+  const ex = P.tables.Students.find((s) => s.name === 'Imp Three');
+  r = imp([{ name: 'Imp Three', phone: '0' + ex.phone }]);
+  ok(r.duplicates[0].matches[0].other.id === ex.id && r.duplicates[0].matches[0].other.phone === ex.phone && r.duplicates[0].matches[0].other.centre === 'SHL', 'clash with a registered student shows who and where');
+  r = imp([{ name: 'E One', phone: '9.87654E+09' }, { name: 'E Two', phone: '98765' }, { name: '', phone: '' }, { name: 'E Four', phone: '9700000070', dob: '31/31/2001' }]);
+  ok(r.errors.length === 4 && /9\.87654E\+09/.test(r.errors[0].messages[0]) && /Excel/.test(r.errors[0].messages[0]) && /“98765” has 5 digits/.test(r.errors[1].messages[0]) && r.errors[2].messages.length === 2 && /31\/31\/2001/.test(r.errors[3].messages[0]), 'errors quote the exact value');
+  r = imp([1, 2, 3].map((i) => ({ name: 'L ' + i, phone: '970000008' + i + ' / 0364-2224444' })));
+  ok(r.valid === 3 && !r.duplicates.length, 'a second number in the mobile cell does not clash');
+  r = imp([1, 2].map((i) => ({ name: 'Z ' + i, phone: '970000009' + i + '.0' })), { commit: true });
+  ok(r.inserted.length === 2 && P.tables.Students.find((s) => s.name === 'Z 1').phone === '9700000091', 'trailing .0 from a spreadsheet removed');
+  r = imp([{ name: 'Z 1 sister', phone: '9700000091' }], { commit: true });
+  ok(r.inserted.length === 0 && imp([{ name: 'Z 1 sister', phone: '9700000091', ee_reg_no: 'NA' }], { commit: true, allow: [2] }).inserted.length === 1, 'shared mobile is saved only when ticked');
+  call(A, 'entity.save', { entity: 'students', record: { name: 'Tura Only', phone: '9700000095', centre_id: tur.id, project_id: prj.id } });
+  const hid = imp([{ name: 'Tura Only', phone: '9700000095' }], {}, M).duplicates[0].matches[0].other;
+  ok(hid.hidden && hid.name === '' && !hid.phone && hid.centre === 'TUR', 'another centre\u2019s student: only ID and centre are shown');
+  ok(/Choose the centre/.test(call(M, 'students.import', { rows: [{ name: 'No Centre', phone: '9700000098' }], defaults: {} }).error.message), 'a centre-limited person must choose a centre');
+  const n1 = call(A, 'entity.save', { entity: 'students', record: { name: 'Na One', phone: '9700000096', centre_id: shl.id, ee_reg_no: 'NA' } }), n2 = call(A, 'entity.save', { entity: 'students', record: { name: 'Na Two', phone: '9700000097', centre_id: shl.id, ee_reg_no: 'NA' } });
+  ok(n1.ok && n2.ok && n2.data.ee_reg_no === '', 'register form: NA is not a registration number either');
+}
+
 // Regression: Phase 0 rules still hold
 ok(/own account/.test(call(A, 'entity.setActive', { entity: 'users', id: meta.me.id, active: false }).error.message), 'cannot deactivate self');
 ok(call(V, 'entity.list', { entity: 'users' }).error.code === 'forbidden', 'viewer cannot list users');

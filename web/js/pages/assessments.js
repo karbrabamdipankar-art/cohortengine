@@ -1,11 +1,11 @@
 // Assessments & certificates: certificate register (search, view, PDF, revoke) and all assessments across batches.
-import { h, clear, pill, fmtDate, toast, formDialog, spinner, emptyState } from '../ui.js?v=0.20.1';
-import { icon } from '../icons.js?v=0.20.1';
-import { api, saveBase64, siteUrl } from '../api.js?v=0.20.1';
-import { can, me, centreCode } from '../state.js?v=0.20.1';
-import { setTopTabs } from '../shell.js?v=0.20.1';
-import { renderCertificates } from '../certificate.js?v=0.20.1';
-import { logoDataUrl } from '../report.js?v=0.20.1';
+import { h, clear, pill, fmtDate, toast, formDialog, spinner, emptyState } from '../ui.js?v=0.20.2';
+import { icon } from '../icons.js?v=0.20.2';
+import { api, saveBase64, siteUrl } from '../api.js?v=0.20.2';
+import { can, me, centreCode } from '../state.js?v=0.20.2';
+import { setTopTabs } from '../shell.js?v=0.20.2';
+import { renderCertificates } from '../certificate.js?v=0.20.2';
+import { logoDataUrl } from '../report.js?v=0.20.2';
 
 export const MODULE = 'assessments';
 
